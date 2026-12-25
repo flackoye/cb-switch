@@ -2,11 +2,25 @@
 
 轻量、克制、稳健的 **CodeBuddy CLI 多账号目录隔离切换器 + 原生 Windows 托盘积分面板**。
 
+如果你也经常需要在多个 CodeBuddy CLI 账号之间来回切换、看重积分余额和连签不断签，又不想装笨重的 Electron 套壳或让脚本后台抢刷令牌，CB Switch 就是为这个场景打磨的。
+
 <p align="center">
   <img src="docs/preview-light.png" alt="CB Switch Tray (Light)" width="290" />
   &nbsp;&nbsp;
   <img src="docs/preview-dark.png" alt="CB Switch Tray (Dark)" width="290" />
 </p>
+
+## 终端菜单预览（`cbpick.cmd`）
+
+除了极简托盘，终端菜单同样清爽顺手——一眼看完总积分池、今日签到进度、连签天数、健康状态，并内置一键诊断（`S`）与防撞号校验：
+
+```text
+CodeBuddy 账号管理    * 当前默认配置    总积分 422.5 · 今日已签 2/2（缓存）
+1.     work      |  余额 280.50  |  ✓ 已签 · 连签 12 天
+2.   * personal  |  余额 142.00  |  ✓ 已签 · 连签 30 天
+A 添加    D 移出列表    R 恢复    L 登录    B 刷新余额    S 诊断/目录    Q 退出
+输入编号切换，或输入字母 >
+```
 
 - **零重型依赖**：核心为单文件 Node.js (`buddy.cjs`) + Python 只读余额脚本 (`cb_balance.py`) + Windows 自带 `csc.exe` 编译的原生 WPF 托盘 (`cb_tray.exe`，约 100 KB，无 Electron / Tauri)。
 - **硬边界、不碰令牌轮转**：只做本地 `USERPROFILE` / `CODEBUDDY_CONFIG_DIR` 隔离、防撞号校验与只读余额展示；**不代理 API、不接管/后台刷新 OAuth `refreshToken`、不修改官方 CLI 源码**。
@@ -53,7 +67,14 @@
 }
 ```
 
-## 致谢与许可
+## 特别致谢
 
-- 可选自动签到联动：[88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin)（MIT License）。
-- 本项目以 [MIT License](LICENSE) 发布。使用前请遵守相应服务的用户协议；请勿提交任何包含 `profiles.json`、`config.json`、`*.info` 或日志的本地运行目录。
+本项目能够把「多账号安全切换」和「签到守卫 / 余额查看」串联得如此顺畅，离不开优秀开源项目的基础能力：
+
+- **[88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin)**（MIT License）—— 提供非常干净稳定的自动签到与余额查询底座。CB Switch **不会修改其源码，也不会接管其令牌刷新逻辑**，仅通过外部调用 `signin.py bind` 与只读解析日志实现联动挂载、连签展示及掉线/低余额提醒。如果你还没有自动签到，强烈建议先了解并支持该项目。
+
+感谢所有分享克制、实用工具的开源作者！
+
+## 许可
+
+本项目以 [MIT License](LICENSE) 发布。使用前请遵守相应服务的用户协议；请勿提交任何包含 `profiles.json`、`config.json`、`*.info` 或日志的本地运行目录。

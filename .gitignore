@@ -1,0 +1,21 @@
+# Local runtime data & credentials (NEVER commit!)
+profiles.json
+config.json
+bin/
+backups/
+workspace/
+id-*/
+__pycache__/
+*.pyc
+*.info
+*.logged-out
+*.logout-origin.json
+*.device-report
+*.log
+*.log.*
+*.tmp
+balance-cache.json
+balance-alert-state.json
+alert-watch-state.json
+.DS_Store
+Thumbs.db

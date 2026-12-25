@@ -23,22 +23,23 @@
 
 ## 一键安装
 
-### 方式一：下载安装包（推荐，免编译）
-前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 `cb-switch-v1.0.0-win-x64.zip` → 解压 → **双击 `install.cmd`**，自动完成：
-- 初始化 `profiles.json` 与默认隔离目录
-- 将 `bin\` 加入用户 `PATH`（排在官方 CLI 前）
-- 生成桌面快捷方式 `CB Switch`
-- 开启托盘开机自启并立即启动
+### 方式一：单文件安装向导（推荐，双击全自动）
+前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.1.0.exe`**，双击按向导勾选即可自动完成：
+- 安装预编译 `cb_tray.exe` 与 CLI 脚本到 `%LOCALAPPDATA%\CBSwitch`（无需管理员权限）
+- 初始化 `profiles.json`、配置用户 `PATH`、创建桌面/开始菜单快捷方式、开启托盘自启
+- **可选一键联动**：勾选后自动从 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 官方 GitHub 拉取最新版（保留 MIT 许可证）并配置定时签到 + 掉线告警
 
-### 方式二：源码一键部署
+### 方式二：绿色版 `.zip` / 源码安装
+- 绿色版：下载 `cb-switch-v1.1.0-win-x64.zip` → 解压 → 双击 `install.cmd`
+- 源码版：
 ```powershell
 git clone https://github.com/flackoye/cb-switch.git
 cd cb-switch
-.\install.ps1
+.\install.ps1 -InstallAutoSignin   # 不需要自动签到则去掉该参数
 ```
 
-> 依赖：Windows 10/11、Node.js ≥ 18（余额查询与告警可选 Python 3.10+）；`cb_tray.exe` 基于系统自带 .NET Framework 4.x，无需额外装 SDK。  
-> 卸载入口：`.\uninstall.ps1`（只移除快捷方式、PATH 和自启，**不删账号数据**）。
+> 依赖：Windows 10/11、Node.js ≥ 18（余额查询、自动签到与告警需要 Python 3.10+）；`cb_tray.exe` 基于系统自带 .NET Framework 4.x，无需额外装 SDK。  
+> 卸载：通过 Windows「应用和功能」或运行 `.\uninstall.ps1`（**不会删除**你的 `profiles.json` 和账号目录）。
 
 ## 核心特性
 

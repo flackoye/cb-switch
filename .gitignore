@@ -3,6 +3,8 @@ profiles.json
 config.json
 bin/
 backups/
+dist/
+Output/
 workspace/
 id-*/
 __pycache__/

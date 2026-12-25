@@ -19,8 +19,6 @@
 - 只想看**剩余积分 + 签到状态**，讨厌笨重的客户端和冗余图表
 - 配合 [workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 自动签到，怕掉线漏签
 
-> **不做**：API 代理/号池、自动后台刷新 `refreshToken`、Token 消耗图表、非 Windows 平台。
-
 ## 一键安装
 
 ### 方式一：单文件安装向导（推荐，双击全自动）
@@ -49,7 +47,7 @@ cd cb-switch
 
 ## 联动自动签到（可选）
 
-默认自动探测同级目录 `..\workbuddy-auto-signin`；自定义路径请复制 `config.example.json` 为 `bin\config.json`（或设环境变量 `CB_AUTO_SIGNIN_DIR`、`CB_NODE_EXE`、`CB_PYTHON_EXE` 等）。
+使用 `Setup.exe` 安装时勾选自动签到即**自动完成配置，无需手动改文件**。仅当你已将 `workbuddy-auto-signin` 放在其他自定义目录时，才需复制 `config.example.json` 为 `bin\config.json`（或设环境变量）指定路径。
 
 ## 特别致谢
 

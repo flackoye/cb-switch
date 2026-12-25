@@ -12,6 +12,15 @@
   <img src="docs/preview-cli.png" alt="CB Switch CLI" width="540" />
 </p>
 
+## 适合谁
+
+- 手头有多个 **CodeBuddy CLI** 账号，额度用完需要频繁切号
+- 常搭配 **Orca** 等工具使用，怕切号报 `401` 或误撞号覆盖登录态
+- 只想看**剩余积分 + 签到状态**，讨厌笨重的客户端和冗余图表
+- 配合 [workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 自动签到，怕掉线漏签
+
+> **不做**：API 代理/号池、自动后台刷新 `refreshToken`、Token 消耗图表、非 Windows 平台。
+
 ## 一键安装
 
 ### 方式一：下载安装包（推荐，免编译）

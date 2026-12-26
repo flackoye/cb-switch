@@ -40,11 +40,11 @@ def _ensure_utf8_stdout():
         pass
 
 
-def _import_signin():
-    if not os.path.isfile(os.path.join(SIGNIN_DIR, "signin.py")):
+def _import_signin(directory=SIGNIN_DIR):
+    if not os.path.isfile(os.path.join(directory, "signin.py")):
         raise FileNotFoundError("Configured signin.py is missing")
-    if SIGNIN_DIR not in sys.path:
-        sys.path.insert(0, SIGNIN_DIR)
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
     import signin
     return signin
 
@@ -168,10 +168,12 @@ def main():
     _ensure_utf8_stdout()
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--probe-file", dest="probe_file", default=None)
+    parser.add_argument("--profiles", action="store_true")
     args = parser.parse_args()
 
     try:
-        signin = _import_signin()
+        # Direct refresh uses only the packaged helper, never a nearby installation.
+        signin = _import_signin(os.path.join(os.path.dirname(__file__), "workbuddy")) if args.profiles else _import_signin()
     except Exception as exc:
         print(json.dumps({
             "accounts": [],
@@ -192,8 +194,10 @@ def main():
         return
 
     try:
-        registry = signin.load_registry()
-        entries = list(registry.get("accounts") or [])
+        if args.profiles:
+            entries = json.load(sys.stdin.buffer)
+        else:
+            entries = list(signin.load_registry().get("accounts") or [])
     except Exception as exc:
         print(json.dumps({
             "accounts": [],
@@ -210,7 +214,7 @@ def main():
     pending = []
     for idx, entry in enumerate(entries):
         try:
-            cred = signin.credential_path(entry)
+            cred = entry["path"] if args.profiles else signin.credential_path(entry)
         except Exception as exc:
             results[idx] = {
                 "name": entry.get("name", ""),

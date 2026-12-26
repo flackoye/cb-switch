@@ -394,21 +394,26 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
     return { alerts: toasts.length, checked: Object.keys(signinByAcct).length };
   }
 
-  function getBalances(force, cachedOnly) {
-    if (!enabled) return { accounts: [], ts: 0, fromCache: true };
+  function getBalances(force, cachedOnly, targets) {
     const cached = readBalanceCache();
-    if (cachedOnly || mode === 'read') {
+    if (cachedOnly || mode === 'read' || (!enabled && !force)) {
       return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, fromCache: true };
     }
     if (!force && cached && Date.now() - cached.ts < BALANCE_CACHE_TTL_MS) {
       return { accounts: cached.accounts, ts: cached.ts, fromCache: true };
     }
-    if (!fs.existsSync(signinPy)) return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, fromCache: true, error: '缺少签到组件' };
+    if (enabled && !fs.existsSync(signinPy)) return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, fromCache: true, error: '缺少签到组件' };
     if (!fs.existsSync(balanceHelper)) {
       return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, error: '缺少 cb_balance.py' };
     }
     try {
-      const r = cp.spawnSync(pythonExe(), [balanceHelper], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+      const direct = !enabled;
+      const listIn = direct ? targets() : null;
+      if (direct && !listIn.length) throw Error('没有可查询的账号，请先登录并检查账号身份');
+      const r = cp.spawnSync(pythonExe(), direct ? [balanceHelper,'--profiles'] : [balanceHelper], {
+        input:direct ? JSON.stringify(listIn) : undefined, encoding:'utf8', timeout:30_000, windowsHide:true
+      });
+      if (r.error?.code==='ENOENT') throw Error('刷新积分需要 Python 3.10 或更高版本');
       if (r.error) throw r.error;
       if (r.status !== 0) throw Error('余额查询进程异常退出');
       const lines = (r.stdout || '').trim().split(/\r?\n/).filter(Boolean);
@@ -429,7 +434,7 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
       }
       try { atomicWriteJson(balanceCacheFile, { ts: now, accounts: list }); }
       catch (e) { log('WARN', 'Write balance cache failed: ' + e.message); }
-      checkLowBalance(list, true);
+      if (enabled) checkLowBalance(list, true);
       return { accounts: list, ts: now, fromCache: false, error: obj.error || null };
     } catch (e) {
       log('ERROR', `Balance query failed: ${e.message}`);

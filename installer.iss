@@ -2,7 +2,7 @@
   #define MyDistDir "dist"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.2"
+  #define MyAppVersion "1.3.3"
 #endif
 
 [Setup]
@@ -28,14 +28,16 @@ AppMutex=Local\BuddyProfiles.CBSwitch.Tray
 CloseApplications=no
 ChangesEnvironment=yes
 
-[Tasks]
-Name: "addtopath";  Description: "Add bin\ to User PATH (recommended so 'codebuddy' uses CB Switch)"; GroupDescription: "Setup options:"
-Name: "desktopicon"; Description: "Create a Desktop shortcut (CB Switch)"; GroupDescription: "Setup options:"
-Name: "autostart";  Description: "Start CB Switch tray automatically with Windows"; GroupDescription: "Setup options:"
-Name: "autosignin"; Description: "Enable daily auto-sign-in at 00:05 and local alerts (Python 3.10+)"; GroupDescription: "Downloads 88lin/workbuddy-auto-signin from GitHub. Uses local login snapshots for online checks and schedules Windows tasks."; Flags: dontinheritcheck; Check: FreshInstall
-Name: "repairsignin"; Description: "Install or repair daily auto-sign-in (Python 3.10+, GitHub download, login snapshots and scheduled tasks)"; GroupDescription: "Existing installation: leave unchecked to keep your sign-in settings."; Flags: unchecked dontinheritcheck; Check: ExistingInstall
+[Languages]
+Name: "zhcn"; MessagesFile: "vendor\ChineseSimplified.isl"
 
-Name: "takeover"; Description: "Replace existing CB Switch desktop and startup links with the selected new ones (accounts stay in the old folder)"; GroupDescription: "Switch from another installation:"; Flags: unchecked dontinheritcheck; Check: FreshInstall
+[Tasks]
+Name: "addtopath"; Description: "让终端和 Orca 通过 CB Switch 启动 CodeBuddy（推荐）"; GroupDescription: "常用设置"
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "常用设置"
+Name: "autostart"; Description: "开机自动启动托盘"; GroupDescription: "常用设置"
+Name: "autosignin"; Description: "每天 00:05 自动签到并开启本地提醒"; GroupDescription: "可选功能 · 使用登录快照联网签到，需要 Python 3.10+。不勾选仍可手动刷新积分。"; Flags: dontinheritcheck; Check: FreshInstall
+Name: "repairsignin"; Description: "安装或修复自动签到和本地提醒（需要 Python 3.10+）"; GroupDescription: "保留原签到设置请留空"; Flags: unchecked dontinheritcheck; Check: ExistingInstall
+Name: "takeover"; Description: "将已选的桌面快捷方式和开机自启指向新版（不迁移旧账号）"; GroupDescription: "从其他目录换装"; Flags: unchecked dontinheritcheck; Check: FreshInstall
 
 [Files]
 Source: "{#MyDistDir}\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -48,11 +50,11 @@ Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\CB Switch"; Filename: "{app}\bin\cbpick.cmd"; WorkingDir: "{app}\bin"; IconFilename: "{app}\bin\icons\buddy-ribbon-v1.ico"
-Name: "{group}\CB Switch Tray"; Filename: "{app}\bin\cb_tray.exe"; WorkingDir: "{app}\bin"
-Name: "{group}\Uninstall CB Switch"; Filename: "{uninstallexe}"
+Name: "{group}\CB Switch 托盘"; Filename: "{app}\bin\cb_tray.exe"; WorkingDir: "{app}\bin"
+Name: "{group}\卸载 CB Switch"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "{app}\bin\cb_tray.exe"; Description: "Launch CB Switch tray now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\bin\cb_tray.exe"; Description: "立即启动 CB Switch 托盘"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall.ps1"""; RunOnceId: "CBSwitchCleanup"; Flags: runhidden waituntilterminated
@@ -111,13 +113,17 @@ begin
     if ExpandConstant('{param:CBUPDATE|0}') = '1' then Exit;
     if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), GetInstallArgs(''),
                 ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-      RaiseException('Could not start configuration.');
-    if ResultCode = 10 then begin
-      SigninNotice := 'CB Switch is installed. Auto-sign-in setup failed. Previous settings were kept. Check Python 3.10+ with pythonw, GitHub access and existing scheduled tasks, then rerun Setup and choose repair.';
-      if WizardSilent then Log('Auto-sign-in setup failed. Previous settings kept.');
-    end else if ResultCode = 11 then
-      SigninNotice := 'Auto-sign-in enabled. Sign in to CodeBuddy first. Windows checks daily at 00:05 using local login snapshots. Change this in Settings.'
-    else if ResultCode <> 0 then
-      RaiseException('Configuration failed. Check Node, Python and config.json, then retry setup.');
+      RaiseException('无法启动配置程序。');
+    case ResultCode of
+      0: Exit;
+      10: SigninNotice := '未能配置自动签到，已保留原设置。请检查安装目录的组件及计划任务权限后重新运行安装程序，勾选“安装或修复自动签到”。';
+      11: SigninNotice := '自动签到已开启。登录后每天 00:05 尝试签到。点击“完成”即可开始使用。';
+      12: SigninNotice := '检测到旧版或独立工具的同名计划任务，已保留原有任务和设置，新版未接管签到。仍可手动刷新积分。如需改用新版，请先通过原工具移除旧任务，再运行本安装程序并勾选“安装或修复自动签到”。';
+      13: SigninNotice := '自动签到配置未完成。请安装 Python 3.10 或更高版本（含 pythonw），再运行安装程序并勾选“安装或修复自动签到”。';
+    else
+      RaiseException('配置失败，请检查 Node.js 和安装目录中的配置文件后重试。');
+    end;
+    if ResultCode <> 11 then
+      SuppressibleMsgBox(SigninNotice, mbInformation, MB_OK, IDOK);
   end;
 end;

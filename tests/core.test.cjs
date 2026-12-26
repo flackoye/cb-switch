@@ -284,3 +284,24 @@ test('401 evidence stays with its UID and older errors do not prove a reconnect'
   assert.match(check().summary,/401/);
   assert.equal(check().attention,true);
 });
+
+test('manual off-mode refresh uses only visible matching profiles and persists balance without binding',t=>{
+  const {app,bin,run,login,write}=fixture(t,{signinMode:'off'});
+  login('a','u');
+  write(app.profilesFile,{active:'a',profiles:[{id:'a',name:'a'},{id:'b',name:'b',hidden:true},{id:'c',name:'c',boundUid:'old'}]});
+  login('b','b');login('c','new');
+  fs.copyFileSync(path.join(__dirname,'../src/cb_balance.py'),path.join(bin,'cb_balance.py'));
+  fs.mkdirSync(path.join(bin,'workbuddy'));
+  fs.writeFileSync(path.join(bin,'workbuddy/signin.py'),[
+    'import json','def load_session(file): return json.load(open(file))',
+    'def resolve_session(s): return s','def build_headers(s): return {}',
+    'def session_endpoint(s): return "https://test.invalid"',
+    'def post(*args): return 200, {"TotalCredits": 42}',
+  ].join('\n'));
+  const result=JSON.parse(run(['status-json','--refresh']).stdout);
+  assert.equal(result.signinMode,'off');
+  assert.equal(result.linked,0);
+  assert.equal(result.total,42);
+  assert.deepEqual(JSON.parse(fs.readFileSync(app.balanceCacheFile)).accounts.map(x=>x.uid),['u']);
+  assert.equal(JSON.parse(run(['status-json','--cached']).stdout).total,42);
+});

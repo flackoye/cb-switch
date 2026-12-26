@@ -113,44 +113,21 @@ if ($SigninMode) {
                     throw 'Configured signin.py not found. Preserved existing configuration.'
                 }
             } else {
-                $commit = '850f247b49f72186bef8e81a8ae67132bf559a74'
                 $hashes = @{
                     'signin.py' = '5abd565a00533f6c8b13e80fbb498f0b79437f671945865500a18a694398be9e'
                     'LICENSE' = '10d8eaa57b1d26c6ed73d22b7c75a0f9329b160e4dd5cd538538ea65399d2364'
                 }
-                $stage = Join-Path $InstallDir ('cb-stage-' + [guid]::NewGuid().ToString('N'))
-                New-Item -ItemType Directory -Path $stage | Out-Null
-                try {
-                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                    $zip = Join-Path $stage 'upstream.zip'
-                    $urls = @("https://codeload.github.com/88lin/workbuddy-auto-signin/zip/$commit",
-                        "https://github.com/88lin/workbuddy-auto-signin/archive/$commit.zip")
-                    foreach ($url in $urls) {
-                        try {
-                            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 35
-                            break
-                        } catch { if ($url -eq $urls[-1]) { throw } }
-                    }
-                    Expand-Archive -LiteralPath $zip -DestinationPath $stage
-                    $inner = Join-Path $stage "workbuddy-auto-signin-$commit"
-                    foreach ($file in $hashes.Keys) {
-                        if ((Get-FileHash -LiteralPath (Join-Path $inner $file) -Algorithm SHA256).Hash -ne $hashes[$file]) {
-                            throw "Upstream verification failed for $file"
-                        }
-                    }
-                    New-Item -ItemType Directory -Force -Path $autoDir | Out-Null
-                    foreach ($file in @('LICENSE','signin.py')) {
-                        $src = Join-Path $inner $file
-                        $dest = Join-Path $autoDir $file
-                        if (Test-Path -LiteralPath $dest) { [IO.File]::Replace($src,$dest,"$dest.bak") }
-                        else { [IO.File]::Move($src,$dest) }
-                    }
-                    $cfg.autoSigninDir = $autoDir
-                } finally {
-                    if ((Split-Path -Parent $stage) -eq $InstallDir.TrimEnd('\') -and (Split-Path -Leaf $stage) -like 'cb-stage-*') {
-                        Remove-Item -LiteralPath $stage -Recurse -Force
+                $sourceDir = Join-Path $binDir 'workbuddy'
+                foreach ($file in $hashes.Keys) {
+                    if ((Get-FileHash -LiteralPath (Join-Path $sourceDir $file)).Hash -ne $hashes[$file]) {
+                        throw "Bundled component verification failed: $file"
                     }
                 }
+                New-Item -ItemType Directory -Force -Path $autoDir | Out-Null
+                foreach ($file in $hashes.Keys) {
+                    Copy-Item -LiteralPath (Join-Path $sourceDir $file) -Destination $autoDir -Force
+                }
+                $cfg.autoSigninDir = $autoDir
             }
             if ($pythonExe -and !$cfg.pythonExe) { $cfg.pythonExe = $pythonExe }
             if (!$NoTasks) {
@@ -161,10 +138,12 @@ if ($SigninMode) {
             if ($NoTasks) { throw }
             Write-Warning "Auto-sign-in setup failed. Previous settings kept. $($_.Exception.Message)"
             $signinResult = 10
+            if ($_.Exception.Message -like 'Independent task already exists:*') { $signinResult = 12 }
+            elseif ($_.Exception.Message -like 'Python 3.10+*') { $signinResult = 13 }
         }
     }
 }
-if ($SigninMode -and $signinResult -ne 10) {
+if ($SigninMode -and $signinResult -eq 0) {
     $cfg.signinMode = $SigninMode.ToLowerInvariant()
     $tmpCfg = $cfgPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     [IO.File]::WriteAllText($tmpCfg, ($cfg | ConvertTo-Json -Depth 32), (New-Object Text.UTF8Encoding($false)))

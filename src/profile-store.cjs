@@ -192,7 +192,7 @@ function createProfileStore({ root, profilesFile, log }) {
     });
   }
 
-  function add(rawName) {
+  function add(rawName,activate=true) {
     return mutate(db => {
       const v = validateProfileName(rawName, reservedNames(db));
       if (!v.ok) throw Error(v.error);
@@ -200,7 +200,7 @@ function createProfileStore({ root, profilesFile, log }) {
       fs.mkdirSync(home(id));
       fs.mkdirSync(path.join(home(id), '.codebuddy'));
       db.profiles.push({ id, name: v.name });
-      db.active = id;
+      if(activate) db.active = id;
     });
   }
 

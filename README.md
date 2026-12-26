@@ -22,13 +22,13 @@
 ## 一键安装
 
 ### 方式一：单文件安装向导（推荐，双击全自动）
-前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.3.2.exe`**，双击按向导勾选即可自动完成：
+前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.3.3.exe`**，双击按向导勾选即可自动完成：
 - 安装预编译 `cb_tray.exe` 与 CLI 脚本到 `%LOCALAPPDATA%\CBSwitch`（无需管理员权限）
 - 初始化 `profiles.json`、配置用户 `PATH`、创建桌面/开始菜单快捷方式、开启托盘自启
-- **新装默认勾选自动签到**，可在安装时取消。安装器从 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 官方 GitHub 下载固定版本 `850f247`，验证 SHA-256，保留 MIT 许可证并配置定时签到与掉线告警
+- **新装默认勾选自动签到**，可在安装时取消。安装包内含 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 固定版本 `850f247`，验证 SHA-256，保留 MIT 许可证并配置定时签到与掉线告警
 
 ### 方式二：绿色版 `.zip` / 源码安装
-- 绿色版：下载 `cb-switch-v1.3.2-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
+- 绿色版：下载 `cb-switch-v1.3.3-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
 - 源码版：
 ```powershell
 git clone https://github.com/flackoye/cb-switch.git
@@ -41,8 +41,8 @@ cd cb-switch
 
 ## 首次接入 Orca
 
-1. 退出旧托盘和 Orca，安装时保留 Add bin to User PATH。换目录重装时可勾选 Replace existing CB Switch，接管已选的桌面和自启入口。旧目录中的账号不会复制或删除。
-2. 打开新版终端，在账号管理中对 default 使用「登录修复」，在官方 CLI 运行 `/login`，按提示扫码。添加其他账号后，在账号页选中目标账号按 Enter。
+1. 退出旧托盘和 Orca，安装时勾选「让终端和 Orca 通过 CB Switch 启动 CodeBuddy」。换目录重装时可勾选「将已选的桌面快捷方式和开机自启指向新版」，接管已选的桌面和自启入口。旧目录中的账号不会复制或删除。
+2. 打开新版终端，选中未登录账号按 Enter，或从账号管理添加账号、输入备注。按官方 CLI 提示登录（若未自动弹出，在 CLI 输入 `/login`），完成后退出 CLI。新账号验证通过后自动设为默认并刷新积分。
 3. 新开终端运行 `where.exe codebuddy`，首项应为新目录下的 `bin\codebuddy.cmd`。若有其他全局 CLI 排在前面，请先解决路径冲突。完全重启 Orca，使用默认 CodeBuddy 命令新建对话。若配置过固定路径，请改为新入口。
 4. 后续切号前先关闭旧 CodeBuddy 会话，切换后新建对话。旧进程仍使用原账号。项目绑定优先于默认账号。
 
@@ -74,13 +74,13 @@ v1.3.2 起，托盘默认每 24 小时检查 GitHub 最新正式版。「设置 
 
 首次安装默认开启，可在安装向导取消勾选。需要 Python 3.10+（含 pythonw）和网络。成功配置后，请先通过 CB Switch 登录账号。组件使用本地登录凭据快照执行在线查询，在 Windows 用户登录状态下每日 00:05 签到，并注册定期轮询和本地告警任务。配置成功不代表当天已经签到。
 
-升级保留原选择。缺少依赖、下载失败或同名任务冲突时，切号仍可用。按安装提示排查后，重新运行向导并选择安装或修复自动签到。独立安装的同名任务不会被覆盖。
+升级保留原选择。缺少依赖、组件校验失败或同名任务冲突时，切号仍可用。按安装提示排查后，重新运行向导并选择安装或修复自动签到。独立安装的同名任务不会被覆盖。
 
 自定义目录请在 `bin/config.json` 中保留已有配置，设置 `autoSigninDir` 为上游绝对路径。可选的 `signinMode` 有三档。
 
 | 模式 | 行为 |
 |---|---|
-| `off` | 仅本地切号，忽略相邻的签到组件 |
+| `off` | 关闭签到，不同步快照。主动刷新或登录成功后，使用内置组件查询可见账号的积分 |
 | `read` | 只读已有清单、签到日志和余额缓存，无绑定、网络刷新或定时任务执行 |
 | `auto` | 允许同步签到快照、在线查询余额和计划任务 |
 
@@ -90,7 +90,7 @@ v1.3.2 起，托盘默认每 24 小时检查 GitHub 最新正式版。「设置 
 
 ## 特别致谢
 
-感谢 **[88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin)**（MIT License）提供稳定的自动签到与余额查询底座。CB Switch 仅通过外部调用与只读日志联动，不修改其源码，也不接管令牌刷新；推荐有需要的朋友一并支持该项目。
+感谢 **[88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin)**（MIT License）提供稳定的自动签到与余额查询底座。内置源码和 MIT 许可证位于 `vendor/workbuddy`，保留原始文件。安装界面使用 [Inno Setup 简体中文翻译](https://github.com/jrsoftware/issrc/blob/is-6_7_3/Files/Languages/Unofficial/ChineseSimplified.isl)；推荐有需要的朋友一并支持该项目。
 
 ## 许可
 

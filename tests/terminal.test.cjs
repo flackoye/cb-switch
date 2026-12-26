@@ -20,7 +20,7 @@ function fixture(keys) {
   const ui={open(){},close(){},show:v=>views.push(v),read(){
     const name=keys.shift();
     if (!name) return {ctrl:true,name:'c'};
-    return {name};
+    return {name,text:name.length===1?name:undefined};
   }};
   return {app,writes,views,run:(args=[])=>start(()=>app,args,ui)};
 }
@@ -153,4 +153,26 @@ test('tray management link opens actions directly and Esc returns to accounts',a
   assert.ok(f.views[0].items.some(i=>i.cells[0]==='登录修复'));
   assert.equal(f.views[1].tab,0);
   assert.deepEqual(f.writes,[]);
+});
+
+test('add goes straight to login, only successful login switches and requests balances',async()=>{
+  for(const ok of [true,false]){
+    const f=fixture(['return','n','return','escape']);
+    const db=f.app.store.load(), p={name:'n',id:'n'};
+    f.app.store.add=(name,activate)=>{
+      f.writes.push([name,activate]);
+      db.profiles.push(p);
+      return db;
+    };
+    const original=f.app.menuData;
+    f.app.menuData=force=>{if(force) f.writes.push('refresh'); return original();};
+    f.app.describeEnsure=()=>'';
+    f.app.launchAndSync=async(id,login)=>{
+      f.writes.push([id,login]);
+      return {code:0,auth:{ok},ensure:{blockedReason:ok?'':'not_logged_in'}};
+    };
+    await f.run(['manage']);
+    assert.deepEqual(f.writes,[['n',false],['n',true],...(ok?['n','refresh']:[])]);
+    assert.equal(db.active,ok?'n':'a');
+  }
 });

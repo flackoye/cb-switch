@@ -18,6 +18,8 @@ foreach ($f in @("buddy.cjs","terminal.cjs","account-health.cjs","screen.cjs","u
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "icons\buddy-ribbon-v1.ico") -Destination (Join-Path $OutDir "icons\buddy-ribbon-v1.ico") -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "icons\buddy-ribbon-v1-256.png") -Destination (Join-Path $OutDir "icons\buddy-ribbon-v1-256.png") -Force
 
+Copy-Item -LiteralPath "$PSScriptRoot\vendor\workbuddy" -Destination $OutDir -Recurse -Force
+
 $exe = Join-Path $OutDir "cb_tray.exe"
 $src = Join-Path $OutDir "cb_tray.cs"
 $ico = Join-Path $OutDir "icons\buddy-ribbon-v1.ico"

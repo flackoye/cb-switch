@@ -4,7 +4,7 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const cp=require('node:child_process');
 const {atomicWriteJson}=require('./files.cjs');
-const version='1.3.2';
+const version='1.3.3';
 const root=path.dirname(__dirname);
 const stateFile=path.join(root,'update-state.json');
 const repo='flackoye/cb-switch';
@@ -61,6 +61,10 @@ function backup(dir,dest){
   for(const name of fs.readdirSync(path.join(dir,'bin')))
     if(/\.(cjs|cmd|pyw?|ps1|cs)$/.test(name) || name==='cb_tray.exe') files.push('bin/'+name);
   for(const name of ['buddy-ribbon-v1.ico','buddy-ribbon-v1-256.png']) files.push('bin/icons/'+name);
+  if(fs.existsSync(path.join(dir,'bin/workbuddy'))){
+    fs.mkdirSync(path.join(dest,'bin/workbuddy'));
+    files.push('bin/workbuddy/signin.py','bin/workbuddy/LICENSE');
+  }
   const saved=files.filter(f=>fs.existsSync(path.join(dir,f)));
   for(const f of saved) fs.copyFileSync(path.join(dir,f),path.join(dest,f));
   return saved;

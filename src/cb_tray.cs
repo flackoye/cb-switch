@@ -1147,7 +1147,7 @@ namespace CBSwitchTray
             }
             else
             {
-                _baseFooterText = data.signinMode == "off" ? "本地模式" : "尚未刷新";
+                _baseFooterText = data.signinMode == "off" ? "手动刷新积分" : "尚未刷新";
             }
             if (!_flashTimer.IsEnabled)
             {

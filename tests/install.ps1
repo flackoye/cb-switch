@@ -1,5 +1,5 @@
 # Exercise packaged files and mock all Task Scheduler calls.
-param([switch]$Online)
+
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $temp = [IO.Path]::GetTempPath()
@@ -64,12 +64,12 @@ try {
         } elseif ($Folder -eq 'default') {
             if ($LASTEXITCODE -ne 11 -or $fakeTasks.Count -ne 3 -or (Get-Content $file -Raw | ConvertFrom-Json).signinMode -ne 'auto') { throw 'Default sign-in failed' }
             $fakeTasks.Clear()
-        } elseif ($LASTEXITCODE -ne 10 -or $fakeTasks.Count -or (Test-Path $file) -or !(Test-Path "$dest\profiles.json")) { throw 'Failed download should keep core only' }
+        } elseif ($LASTEXITCODE -ne 12 -or $fakeTasks.Count -ne 1 -or (Test-Path $file) -or $fakeTasks.WorkBuddyAutoSignin.Actions.Arguments -ne 'external') { throw 'Must report conflict and keep external task' }
     }
     Test-FreshSetup 'skip' -Skip
-    if ($Online) { Test-FreshSetup 'default' }
-    function Invoke-WebRequest { throw 'Simulated offline failure' }
-    Test-FreshSetup 'offline'
+    Test-FreshSetup 'default'
+    $fakeTasks.WorkBuddyAutoSignin = [PSCustomObject]@{TaskName='WorkBuddyAutoSignin'; Actions=@([PSCustomObject]@{Arguments='external'})}
+    Test-FreshSetup 'conflict'
     Write-Host 'PASS packaged upgrade, damaged config and mocked task ownership'
 } finally {
     if ((Test-Path -LiteralPath $root) -and [IO.Path]::GetFullPath($root).StartsWith($temp+'cb-install-test-')) {

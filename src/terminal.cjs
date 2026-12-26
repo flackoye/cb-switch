@@ -4,7 +4,7 @@ const { accountCheck } = require('./account-health.cjs');
 const { screen } = require('./screen.cjs');
 const tabs = ['账号','设置'];
 const settings = [
-  ['signinMode','自动签到',['off','read','auto'],['关闭','只读','自动'], '自动模式每日 00:05 签到。首次启用或修复定时任务请运行安装向导。'],
+  ['signinMode','自动签到',['off','read','auto'],['关闭','只读','自动'], '关闭后仍可手动刷新积分。只读模式仅看缓存。首次开启签到请运行安装向导。'],
   ['theme','托盘主题',['system','light','dark'],['跟随系统','浅色','深色'],'调整托盘外观，终端沿用你的配色'],
   ['refreshMinutes','余额刷新间隔',[1,5,10,15,30,60],null,'打开托盘时检查缓存，间隔范围为 1 至 1440 分钟'],
   ['threshold','低余额提醒',[5,10,20,50,100],null,'余额低于此值时标黄，支持大于零的小数'],
@@ -30,7 +30,8 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     app = factory();
     data = app.menuData(forced);
     base = {snapshot:data.snapshot,preview:app.preview};
-    if (forced) notice = data.snapshot.error || (data.snapshot.signinMode==='auto'?'余额已刷新':'已重新读取本地数据');
+    if (forced) notice=data.snapshot.error || (data.snapshot.signinMode==='read'?'只读模式 · 已读取本地记录':
+      data.snapshot.profiles.some(p=>p.balanceOk && !p.stale)?'余额已刷新':'未取得最新积分，请检查账号状态或网络');
     forced=false;
   }
   function guard() {
@@ -202,23 +203,29 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     }
   }
   async function launch(p,login) {
-    const warnings=[];
-    ui.show({...base,title:p.name,items:[],notice:'正在检查会话…',hint:''});
-    app.warnings(t=>warnings.push(t));
-    const title=login?'登录修复  ·  '+p.name:'当前默认  ·  '+p.name;
-    const row=data.snapshot.profiles.find(x=>x.id===p.id);
-    const info=login?'请用隐私窗口打开登录链接，在 CLI 输入 /login':
-      (!row?.loggedIn || row.severity==='error'?'此账号可能需要在 CLI 内执行 /login':'原有会话保持原账号');
-    const options=[item('取消',info),item(login?'启动登录修复':'启动 CodeBuddy',info,'mint')];
-    if (warnings.length && await pick('切换提醒',warnings.map(t=>item(t,t)))===undefined) return;
-    if (await pick(title,options,login?1:0)!==1) return;
+    if(!login){
+      const warnings=[];
+      ui.show({...base,title:p.name,items:[],notice:'正在检查会话…',hint:''});
+      app.warnings(t=>warnings.push(t));
+      const info=warnings.join('  ') || '已有会话保持原账号';
+      if(await pick('当前默认  ·  '+p.name,[item('取消',info),item('启动 CodeBuddy',info,'mint')])!==1)return;
+    }
     guard();
     ui.close();
     let post;
-    try { post=await app.launchAndSync(p.id,login); }
+    try {
+      if(login && process.stdout.isTTY) process.stdout.write('请按 CodeBuddy 提示登录。如果未弹出登录，请输入 /login。完成后输入 /exit 返回。\n');
+      post=await app.launchAndSync(p.id,login);
+    }
     finally { ui.open(); }
     process.exitCode=post.code;
     notice=post.ensure ? app.describeEnsure(post.profile || p,post.ensure) : 'CLI 已退出，退出码 '+post.code;
+    if(login && post.auth?.ok && !post.auth.expired && !post.auth.logoutMarker && post.ensure && !post.ensure.blockedReason){
+      if(!post.ensure.error) forced=true;
+      else notice='已登录，签到联动失败：'+post.ensure.error;
+      return true;
+    }
+    if(login && !post.auth?.ok && post.code===0) notice='登录未完成，选中该账号按 Enter 重试';
     if (post.ensure?.blockedReason==='uid_mismatch' && post.auth?.ok && post.profile) {
       notice='';
       if (await confirm('更新 '+post.profile.name+' 的绑定？',post.auth.nickname+' · UID '+app.uidHint(post.auth.uid)+' · 自动模式将同步签到')) {
@@ -234,7 +241,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       return {cells:[p.name+(p.active?'  ✓':''),health,sign],
         tones:[p.active?'mint':null,p.severity==='error'?'red':p.low || p.stale?'amber':'green',
           p.signinError?'red':p.todaySigned?'green':'muted'],
-        detail:p.blockedReason ? health+' · 在「账号管理」中选择登录修复' :
+        detail:p.loggedIn===false ? 'Enter 登录此账号' : p.blockedReason ? health+' · 在「账号管理」中选择登录修复' :
           p.active ? '当前默认账号 · 切换只影响新会话' : 'Enter 将 '+p.name+' 设为默认账号'};
     });
     items.push(item('刷新余额','重新读取所有账号的余额'),item('账号管理','添加、改名、排序、登录修复、隐藏或恢复'),
@@ -253,6 +260,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       return;
     }
     const p=visible[a.index];
+    if(snapshot.profiles[a.index].loggedIn===false && !app.preview) return launch(p,true);
     if (p.id===db.active) { navigating=true; return; }
     guard();
     app.store.select(p.id);
@@ -263,7 +271,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
   async function manage() {
     const {db,visible}=data;
     const actions=[
-      ['add','添加账号','添加后设为默认'],['rename','修改备注','保留登录状态和原目录'],
+      ['add','添加账号','输入备注后直接登录，成功后设为默认'],['rename','修改备注','保留登录状态和原目录'],
       ['move','调整顺序','同步调整托盘顺序'],['login','登录修复','保持默认账号不变'],
       ['restore','恢复账号','从隐藏列表选择'],['hide','隐藏账号','保留本地数据']
     ];
@@ -301,12 +309,17 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       notice='✓ 已恢复 '+list[i].name;
     } else if (key==='login') return launch(p,true);
     else if (key==='add') {
-      const name=await text('添加账号','输入不带空格的备注，添加后设为默认');
+      const name=await text('添加账号','输入备注后将打开官方登录，按提示扫码，完成后退出 CLI');
       if (!name) return;
       guard();
-      const added=app.store.add(name);
-      cursor[0]=added.profiles.filter(x=>!x.hidden).findIndex(x=>x.id===added.active);
-      notice='✓ 默认账号  ·  '+name;
+      const added=app.store.add(name,!!app.preview);
+      const profile=added.profiles.at(-1);
+      cursor[0]=added.profiles.filter(x=>!x.hidden).length-1;
+      if(app.preview){notice='✓ 默认账号  ·  '+name;return;}
+      if(await launch(profile,true)){
+        guard();
+        if(app.store.load().active===db.active) app.store.select(profile.id);
+      }
     }
   }
   async function diagnostics() {

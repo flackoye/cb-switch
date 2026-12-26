@@ -9,7 +9,7 @@ const { preferences, settingsMenu } = require('./preferences.cjs');
 const { createProfileStore } = require('./profile-store.cjs');
 const { createWorkBuddy } = require('./workbuddy.cjs');
 const { uidHint, formatLocalTime } = require('./files.cjs');
-const { PROFILE_ID_RE, ACCOUNT_NAME_RE, validateProfileId, validateProfileName, detectUidConflicts, assertIdentity } = require('./identity.cjs');
+const { PROFILE_ID_RE, ACCOUNT_NAME_RE, validateProfileId, validateProfileName, detectUidConflicts, assertIdentity, identityReason } = require('./identity.cjs');
 const { parseSigninLogText, aggregatePendingActivities, evaluateWatchAlerts, computeLowBalanceState } = require('./signin-log.cjs');
 const { findBalance, summarize } = require('./status.cjs');
 
@@ -175,9 +175,18 @@ function createApp(opts = {}) {
     return row.todaySigned ? text : c.yellow(text);
   }
 
+  function balanceTargets(db,authMap,conflicts) {
+    return db.profiles.filter(p=>!p.hidden && !identityReason(p,authMap[p.id],conflicts.get(p.id)))
+      .map(p=>({uid:authMap[p.id].uid,path:profileAuthPath(p.id)}));
+  }
+
   function status(force, cachedOnly) {
     requireConfig();
-    const balances = getBalances(force, cachedOnly);
+    const balances = getBalances(force, cachedOnly,()=>{
+      const before=load();
+      const {authMap,conflicts}=collectAuthState(before.profiles);
+      return balanceTargets(before,authMap,conflicts);
+    });
     // Read identities after the potentially slow network operation.
     const db = load();
     const { authMap, conflicts } = collectAuthState(db.profiles);
@@ -302,7 +311,7 @@ function createApp(opts = {}) {
     fs.mkdirSync(path.join(root, 'workspace'), { recursive: true });
     const startAuth = readProfileAuth(id);
     const startMtime = startAuth.ok ? startAuth.mtimeMs : 0;
-    const child = cp.spawn(process.execPath, [__filename, loginFlow ? 'repair' : 'selected', id], {
+    const child = cp.spawn(process.execPath, [__filename, loginFlow ? 'repair' : 'selected', id, ...(loginFlow ? ['/login'] : [])], {
       stdio: 'inherit',
       cwd: path.join(root, 'workspace'),
     });
@@ -399,7 +408,7 @@ function createApp(opts = {}) {
     for (const p of visible) {
       states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id) || null, reg, { allowBind: !localOnly });
     }
-    const balRes = getBalances(forceBalance, localOnly);
+    const balRes = getBalances(forceBalance, localOnly,()=>balanceTargets(db,authMap,conflicts));
     const signinByAcct = parseSigninStatus(reg);
 
     const snapshot = summarize(db, authMap, conflicts, states, balRes, signinByAcct, mode, fileCfg);

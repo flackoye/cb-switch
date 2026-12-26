@@ -27,6 +27,61 @@ const palette = {
   muted:'143;155;175', line:'64;132;129', ink:'19;38;43'
 };
 
+// Sampled from icons/buddy-ribbon-v1-256.png. Two vertical pixels per cell.
+// Transparent halves inherit the terminal background, including on light themes.
+const ribbonColors = {
+  a:'51;196;239', b:'39;176;245', c:'27;151;245', d:'13;130;249',
+  e:'0;106;251', f:'10;54;210', g:'35;64;245', h:'53;71;248',
+  i:'70;79;250', j:'85;83;251', k:'103;90;252', l:'114;98;255'
+};
+function ribbon(pixels, color) {
+  const lines=[];
+  for (let y=0;y<pixels.length;y+=2) {
+    let line='';
+    for (let x=0;x<pixels[y].length;x++) {
+      const top=ribbonColors[pixels[y][x]], bottom=ribbonColors[pixels[y+1][x]];
+      if (!top && !bottom) { line+=' '; continue; }
+      if (!color) { line+=top && bottom?'█':top?'▀':'▄'; continue; }
+      const bg=top && bottom ? ';48;2;'+bottom : '';
+      line+='\x1b[38;2;'+(top || bottom)+bg+'m'+(top?'▀':'▄')+'\x1b[0m';
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+const largeRibbon=[
+  '.......aa.......',
+  '......aaabcc....',
+  '.....aabbccdde..',
+  '....aabbccddeee.',
+  '...bbcccddeeee..',
+  '..bbccdd...eek..',
+  '.bbccdd.....hhi.',
+  '.cbddd.....ggghh',
+  '..eef.....ghhhii',
+  '...fgg...hhhiij.',
+  '...ggghhhiijjj..',
+  '..gghhhiijjkk...',
+  '...hiijjjkkk....',
+  '.....jjkkll.....'
+];
+const smallRibbon=[
+  '.....aab....',
+  '....aabbcde.',
+  '...aabccdee.',
+  '..bbccdeee..',
+  '.bbccd...hk.',
+  '.ccdd...gghh',
+  '..ef...hhhii',
+  '..fggghhiij.',
+  '..ghhiijjk..',
+  '...hijjkk...'
+];
+const logos=[smallRibbon,largeRibbon].map(pixels=>({
+  width:pixels[0].length, mono:ribbon(pixels,false), rgb:ribbon(pixels,true)
+}));
+
 function render(view, columns, rows, color) {
   const {snapshot:s, preview, tabs, tab, title, items, index, hint, notice, input} = view;
   const w = Math.min(98,Math.max(1,columns-1));
@@ -39,11 +94,14 @@ function render(view, columns, rows, color) {
   const summary = '积分  '+(s.total ?? '—')+'    签到  '+(s.linked ? s.signed+'/'+s.linked : '—')+
     (s.fromCache && s.counted ? '    本地缓存' : '');
   if (full) {
-    const logo = [' █▀▀▀ █▀▀▄ ',' █    █▀▀▄ ',' ▀▀▀▀ ▀▀▀  '];
+    const logo = logos[rows>=25 ? 1 : 0];
+    const art = color ? logo.rgb : logo.mono;
+    const info = [['mint',brand],null,['amber',summary],null,['muted','默认  '+(s.profiles.find(x=>x.active)?.name || '—')+'    ·    '+s.profiles.length+' 个账号']];
     border('╭','╮');
-    [brand,summary,'默认  '+(s.profiles.find(x=>x.active)?.name || '—')+'    ·    '+s.profiles.length+' 个账号'].forEach((t,i)=>{
-      lines.push(paint('line','│  ')+paint('mint',logo[i])+paint('line','  │  ')+
-        paint(['mint','amber','muted'][i],fit(t,w-20))+paint('line','│'));
+    art.forEach((row,i)=>{
+      const [tone,text] = info[i - (art.length-info.length)/2] || [null,''];
+      lines.push(paint('line','│  ')+row+paint('line','  │  ')+
+        paint(tone,fit(text,w-logo.width-9))+paint('line','│'));
     });
     border('╰','╯');
     lines.push('');

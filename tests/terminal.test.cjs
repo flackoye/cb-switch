@@ -70,3 +70,22 @@ test('CJK clipping, control removal and short screen scrolling',async()=>{
   assert.ok(!text.includes('\x1b'));
   assert.ok(text.split('\r\n').length<=10);
 });
+
+test('ribbon keeps its transparent center, blue and violet halves and aligned borders',async()=>{
+  const f=fixture(['q']);
+  await f.run();
+  for (const [rows,height] of [[22,5],[26,7]]) {
+    const rgb=render(f.views[0],88,rows,true);
+    const head=rgb.split('\r\n').slice(1,height+1);
+    assert.match(head[0],/38;2;51;196;239/);
+    assert.match(head.at(-1),/103;90;252/);
+    assert.match(head.join(''),/48;2;/);
+    const mono=render(f.views[0],88,rows,false).split('\r\n').slice(1,height+1);
+    assert.doesNotMatch(mono.join(''),/\x1b/);
+    assert.match(mono[Math.floor(height/2)],/[█▀▄]  +[█▀▄]/);
+    for (const line of [...head,...mono]) {
+      const plain=line.replace(/\x1b\[[0-9;]*m/g,'').replace(/[\u4e00-\u9fff]/g,'xx');
+      assert.equal(plain.length,87);
+    }
+  }
+});

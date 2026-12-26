@@ -56,6 +56,7 @@ if ((Test-Path -LiteralPath $trayExe) -and (Test-Path -LiteralPath $buddyJs)) {
 }
 
 # 3. Initialize profiles.json + default isolated folder if missing
+New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "workspace") | Out-Null
 $profilesPath = Join-Path $InstallDir "profiles.json"
 if (-not (Test-Path -LiteralPath $profilesPath)) {
     $defaultDir = Join-Path $InstallDir "default\.codebuddy"
@@ -146,8 +147,9 @@ if ($InstallAutoSignin) {
             try {
                 $loaded = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
                 foreach ($p in $loaded.PSObject.Properties) { $cfgObj[$p.Name] = $p.Value }
-            } catch {}
+            } catch { throw "Cannot read config.json. Existing file kept. $($_.Exception.Message)" }
         }
+        $cfgObj["signinMode"] = "auto"
         $cfgObj["autoSigninDir"] = $resolvedAutoSignin
         if ($pythonExe -and -not $cfgObj["pythonExe"]) { $cfgObj["pythonExe"] = $pythonExe }
         $cfgJson = $cfgObj | ConvertTo-Json -Depth 4
@@ -189,6 +191,13 @@ if ($InstallAutoSignin) {
 }
 
 # 5. Prepend bin\ to User PATH (idempotent)
+if (-not $NoPath) {
+    if ($hasNode) {
+        $check = & node $buddyJs doctor
+        if ($LASTEXITCODE -ne 0) { $NoPath = $true }
+    } else { $NoPath = $true }
+    if ($NoPath) { Write-Warning "Node or official CLI missing. PATH unchanged. Configure codebuddyEntry and rerun setup." }
+}
 if (-not $NoPath) {
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     $parts = @()

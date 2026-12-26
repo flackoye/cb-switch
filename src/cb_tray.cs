@@ -43,6 +43,7 @@ namespace CBSwitchTray
         public double? balance { get; set; }
         public string balanceStatus { get; set; }
         public string balanceError { get; set; }
+        public bool signinEnabled { get; set; }
         public bool todaySigned { get; set; }
         public int? streakDays { get; set; }
         public bool signinError { get; set; }
@@ -54,6 +55,7 @@ namespace CBSwitchTray
         public bool ok { get; set; }
         public string active { get; set; }
         public double? total { get; set; }
+        public long revision { get; set; }
         public long updatedAt { get; set; }
         public bool fromCache { get; set; }
         public double threshold { get; set; }
@@ -747,7 +749,7 @@ namespace CBSwitchTray
             bool isBad = hasConflict || r.blockedReason == "logged_out" || r.blockedReason == "expired" ||
                          !r.loggedIn || r.balanceStatus == "auth_rejected" || r.balanceStatus == "expired" || r.signinError;
             bool isLow = !isBad && r.balanceOk && r.balance.HasValue && r.balance.Value < threshold;
-            bool isWarn = !isBad && (isLow || r.balanceStatus == "network" || r.balanceStatus == "forbidden" || !r.todaySigned);
+            bool isWarn = !isBad && (isLow || r.balanceStatus == "network" || r.balanceStatus == "forbidden" || (r.signinEnabled && !r.todaySigned));
 
             MediaColor dotColor = isBad ? Palette.Crimson : (isWarn ? Palette.Amber : (r.active ? Palette.Terracotta : Palette.Sage));
             MediaColor bgColor = isBad ? Palette.RowError : (r.active ? Palette.CardActive : Colors.Transparent);
@@ -1050,6 +1052,7 @@ namespace CBSwitchTray
             if (r.balanceStatus == "network") return "网络波动 · 未判掉线";
             if (isLow) return "积分偏低" + (r.streakDays.HasValue ? " · " + r.streakDays.Value + "天" : "");
 
+            if (!r.signinEnabled) return "签到未启用";
             var parts = new List<string>();
             parts.Add(r.todaySigned ? "✓ 已签" : "待签到");
             if (r.streakDays.HasValue) parts.Add(r.streakDays.Value + "天");
@@ -1154,6 +1157,7 @@ namespace CBSwitchTray
         private FileSystemWatcher _binWatcher;
         private FileSystemWatcher _signinWatcher;
         private DispatcherTimer _debounceTimer;
+        private long _generation;
         private bool _refreshInFlight = false;
         private bool _switchInFlight = false;
         private ProfileRow _pendingSwitchTarget = null;
@@ -1486,18 +1490,26 @@ namespace CBSwitchTray
             };
             using (var proc = Process.Start(psi))
             {
-                string stdout = proc.StandardOutput.ReadToEnd();
+                var stdout = proc.StandardOutput.ReadToEndAsync();
+                var stderr = proc.StandardError.ReadToEndAsync();
+                var clock = Stopwatch.StartNew();
                 if (!proc.WaitForExit(timeoutMs))
                 {
                     try { proc.Kill(); } catch { }
                     throw new TimeoutException("查询超时");
                 }
-                return stdout;
+                int left = Math.Max(0, timeoutMs - (int)clock.ElapsedMilliseconds);
+                if (!Task.WaitAll(new Task[] { stdout, stderr }, left))
+                    throw new TimeoutException("等待子进程输出超时");
+                string raw = stdout.Result.Trim();
+                if (raw.Length == 0) throw new InvalidOperationException("命令无输出，退出码 " + proc.ExitCode);
+                return raw;
             }
         }
 
         private void ReloadCachedAsync(bool animate)
         {
+            long generation = ++_generation;
             Task.Run(() =>
             {
                 try
@@ -1514,7 +1526,7 @@ namespace CBSwitchTray
                 if (_exitRequested) return;
                 Dispatcher.Invoke(() =>
                 {
-                    if (!_switchInFlight && _pendingSwitchTarget == null)
+                    if (generation == _generation && !_switchInFlight && _pendingSwitchTarget == null)
                     {
                         ApplyPayload(t.Result, animate);
                         if (_popup == null || !_popup.IsVisible) TrimMemory();
@@ -1526,6 +1538,7 @@ namespace CBSwitchTray
         private void TriggerRefreshAsync()
         {
             if (_refreshInFlight) return;
+            long generation = ++_generation;
             _refreshInFlight = true;
             if (_popup != null) _popup.SetRefreshing(true);
 
@@ -1547,8 +1560,13 @@ namespace CBSwitchTray
                 {
                     _refreshInFlight = false;
                     if (_popup != null) _popup.SetRefreshing(false);
+                    if (generation != _generation || _switchInFlight)
+                    {
+                        if (!_switchInFlight) ReloadCachedAsync(false);
+                        return;
+                    }
                     var res = t.Result;
-                    if (res != null && res.ok)
+                    if (res != null && res.ok && string.IsNullOrEmpty(res.error))
                     {
                         ApplyPayload(res, true);
                     }
@@ -1561,18 +1579,14 @@ namespace CBSwitchTray
             });
         }
 
-        // 乐观 UI 切号 + 串行队列（狂点时永远只落盘最后一次点击的目标）
+        // Serialize changes and coalesce pending clicks. Only display committed state.
         private void RequestSwitchProfile(ProfileRow target)
         {
             if (target == null || _lastPayload == null || _lastPayload.profiles == null) return;
             if (_lastPayload.active == target.id && _pendingSwitchTarget == null && !_switchInFlight) return;
 
-            _lastPayload.active = target.id;
-            foreach (var p in _lastPayload.profiles)
-            {
-                p.active = (p.id == target.id);
-            }
-            ApplyPayload(_lastPayload, false);
+            ++_generation;
+            if (_popup != null && _popup.IsVisible) _popup.FlashFooter("正在切到 " + target.name, false);
 
             _pendingSwitchTarget = target;
             if (!_switchInFlight)
@@ -1626,7 +1640,9 @@ namespace CBSwitchTray
                     }
                     else
                     {
-                        if (_popup != null && _popup.IsVisible) _popup.FlashFooter("切换失败：" + (res != null ? res.error : "未知错误"), true);
+                        string error = "切换失败：" + (res != null ? res.error : "未知错误");
+                        if (_popup != null && _popup.IsVisible) _popup.FlashFooter(error, true);
+                        else _notify.ShowBalloonTip(3000, "CB Switch", error, Forms.ToolTipIcon.Warning);
                         ReloadCachedAsync(false);
                     }
                 });
@@ -1635,6 +1651,7 @@ namespace CBSwitchTray
 
         private void ApplyPayload(StatusPayload data, bool animate)
         {
+            if (data != null && data.ok && _lastPayload != null && data.revision < _lastPayload.revision) return;
             _lastPayload = data;
             if (_popup != null && _popup.IsVisible)
             {
@@ -1692,7 +1709,7 @@ namespace CBSwitchTray
                                    p.blockedReason == "logged_out" || p.blockedReason == "expired" ||
                                    !p.loggedIn || p.balanceStatus == "auth_rejected" || p.balanceStatus == "expired" || p.signinError;
                         bool warn = !bad && ((p.balanceOk && p.balance.HasValue && p.balance.Value < thr) ||
-                                    p.balanceStatus == "network" || !p.todaySigned);
+                                    p.balanceStatus == "network" || (p.signinEnabled && !p.todaySigned));
                         if (bad) anyBad = true;
                         else if (warn) anyWarn = true;
                     }
@@ -1733,6 +1750,7 @@ namespace CBSwitchTray
         {
             try
             {
+                Directory.CreateDirectory(IOPath.Combine(_rootDir, "workspace"));
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = _cbpickCmd,
@@ -1740,7 +1758,7 @@ namespace CBSwitchTray
                     UseShellExecute = true
                 });
             }
-            catch { }
+            catch (Exception ex) { _notify.ShowBalloonTip(3000, "CB Switch", ex.Message, Forms.ToolTipIcon.Warning); }
         }
 
         private void ExitApp()

@@ -95,7 +95,7 @@ function parseSigninLogText(text, todayDate) {
       report,
       streakDays: streakMatch ? Number(streakMatch[1]) : (prev ? prev.streakDays : null),
       totalEarned: totalMatch ? Number(totalMatch[1]) : (prev ? prev.totalEarned : null),
-      todaySigned: Boolean((date === today && isOkResult) || (prev && prev.todaySigned && prev.date === today && isOkResult)),
+      todaySigned: Boolean((date === today && isOkResult) || (prev && prev.todaySigned && prev.date === today)),
       remainingCredits: hasCredits ? Number(creditsRaw) : null,
       creditsTsMs: hasCredits ? tsMs : 0,
       pendingActivities: pending.length ? pending : (date === today && prev && prev.date === today ? prev.pendingActivities : pending),
@@ -336,12 +336,25 @@ function isNonInteractiveArgs(args) {
   );
 }
 
+function findBalance(list, state) {
+  if (!state.uid || state.blockedReason === 'uid_mismatch') return null;
+  return list.find(b => b && String(b.uid || '') === state.uid);
+}
+
 function createApp(opts = {}) {
   const root = opts.root || path.dirname(__dirname);
   const binDir = opts.binDir || path.join(root, 'bin');
-  const fileCfg = opts.config || readJsonSafe(path.join(binDir, 'config.json')) || {};
+  const configPath = path.join(binDir, 'config.json');
+  const fileCfg = opts.config || readJsonSafe(configPath) || {};
+  const mode = fileCfg.signinMode || 'off';
+  const enabled = ['auto', 'read'].includes(mode);
   const profilesFile = opts.profilesFile || fileCfg.profilesFile || path.join(root, 'profiles.json');
-  const defaultEntry = path.join(path.dirname(root), 'CodeBuddy', 'node_modules', '@tencent-ai', 'codebuddy-code', 'bin', 'codebuddy');
+  const prefixes = [path.join(path.dirname(root), 'CodeBuddy'),
+    process.env.APPDATA && path.join(process.env.APPDATA, 'npm'),
+    path.dirname(process.execPath), ...(process.env.PATH || '').split(path.delimiter)];
+  const defaultEntry = prefixes.filter(p => p && path.isAbsolute(p))
+    .map(p => path.join(p, 'node_modules', '@tencent-ai', 'codebuddy-code', 'bin', 'codebuddy'))
+    .find(p => fs.existsSync(p));
   const entry = opts.entry || process.env.CB_CODEBUDDY_ENTRY || fileCfg.codebuddyEntry || defaultEntry;
   const defaultAutoDir = path.join(path.dirname(root), 'workbuddy-auto-signin');
   const autoDir = opts.autoDir || process.env.CB_AUTO_SIGNIN_DIR || fileCfg.autoSigninDir || defaultAutoDir;
@@ -494,6 +507,7 @@ function createApp(opts = {}) {
   }
 
   function loadAutoRegistry() {
+    if (!enabled) return { active: null, accounts: [] };
     try {
       const d = JSON.parse(fs.readFileSync(autoRegistryFile, 'utf8'));
       const list = Array.isArray(d.accounts) ? d.accounts : [];
@@ -548,21 +562,19 @@ function createApp(opts = {}) {
   function ensureAutoSignin(p, authInput, conflictWith, regInput, options = {}) {
     const auth = authInput || readProfileAuth(p.id);
     const reg = regInput || loadAutoRegistry();
-    const allowBind = options.allowBind !== false;
+    const allowBind = mode === 'auto' && options.allowBind !== false;
     const allowUidChange = options.allowUidChange === true;
 
     if (p.hidden) {
       return { loggedIn: auth.ok, linked: false, error: null, created: false, changed: false, uid: auth.uid || '', nickname: auth.nickname || '', skipped: 'hidden' };
     }
-    if (!fs.existsSync(signinPy)) {
-      return { loggedIn: auth.ok, linked: false, error: '未安装 workbuddy-auto-signin', created: false, changed: false, uid: auth.uid || '', nickname: auth.nickname || '' };
-    }
+    const offline = !enabled || !fs.existsSync(signinPy);
 
     const byBoundUid = p.boundUid ? reg.accounts.find(a => a.uid && a.uid === p.boundUid) : null;
     const byName = reg.accounts.find(a => a.name.toLowerCase() === String(p.name || '').toLowerCase());
 
     if (!auth.ok) {
-      const ref = byBoundUid || byName;
+      const ref = byBoundUid;
       return {
         loggedIn: false,
         linked: !!ref,
@@ -613,7 +625,7 @@ function createApp(opts = {}) {
       };
     }
 
-    if (auth.expired) {
+    if (auth.expired && !(p.boundUid && p.boundUid !== auth.uid)) {
       const expStr = formatLocalTime(auth.expiresAt).slice(0, 16);
       const ref = reg.accounts.find(a => a.uid === auth.uid) || byBoundUid || byName;
       return {
@@ -649,6 +661,11 @@ function createApp(opts = {}) {
       };
     }
 
+    if (offline) return { loggedIn: true, linked: false, uid: auth.uid, nickname: auth.nickname,
+      skipped: enabled ? 'missing' : 'disabled', error: enabled ? '缺少签到组件' : null };
+    if (reg.error && fs.existsSync(autoRegistryFile)) {
+      return { loggedIn: true, linked: false, uid: auth.uid, error: '签到清单无法读取，已暂停同步' };
+    }
     const binding = reg.accounts.find(a => a.uid && a.uid === auth.uid);
     if (binding) {
       let changed = false;
@@ -718,6 +735,7 @@ function createApp(opts = {}) {
   }
 
   function describeEnsure(p, st) {
+    if (st.skipped === 'disabled') return '自动签到未启用';
     if (st.blockedReason === 'duplicate_uid') return `⚠ 撞号告警：${st.error}`;
     if (st.blockedReason === 'uid_mismatch') return `⚠ 身份不符：${st.error}`;
     if (st.blockedReason === 'name_collision') return `⚠ 同名冲突：${st.error}`;
@@ -791,6 +809,7 @@ function createApp(opts = {}) {
   }
 
   function parseSigninStatus(regInput) {
+    if (!enabled) return {};
     const today = formatLocalDate(Date.now());
     const byAcct = parseSigninLogText(readSigninLogTail(), today);
     const reg = regInput || loadAutoRegistry();
@@ -823,6 +842,7 @@ function createApp(opts = {}) {
   }
 
   function watchAlerts() {
+    if (mode !== 'auto') return { alerts: 0, checked: 0 };
     const reg = loadAutoRegistry();
     const signinByAcct = parseSigninStatus(reg);
     const balanceCache = readBalanceCache();
@@ -842,6 +862,7 @@ function createApp(opts = {}) {
   }
 
   function getBalances(force, cachedOnly) {
+    if (!enabled) return { accounts: [], ts: 0, fromCache: true };
     const cached = readBalanceCache();
     if (cachedOnly) {
       return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, fromCache: true };
@@ -849,6 +870,7 @@ function createApp(opts = {}) {
     if (!force && cached && Date.now() - cached.ts < BALANCE_CACHE_TTL_MS) {
       return { accounts: cached.accounts, ts: cached.ts, fromCache: true };
     }
+    if (!fs.existsSync(signinPy)) return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, fromCache: true, error: '缺少签到组件' };
     if (!fs.existsSync(balanceHelper)) {
       return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, error: '缺少 cb_balance.py' };
     }
@@ -874,7 +896,7 @@ function createApp(opts = {}) {
   }
 
   function probeAuthFile(authPath) {
-    if (!fs.existsSync(balanceHelper) || !fs.existsSync(authPath)) return null;
+    if (!enabled || !fs.existsSync(balanceHelper) || !fs.existsSync(authPath)) return null;
     try {
       const r = cp.spawnSync(pythonExe(), [balanceHelper, '--probe-file', authPath], { encoding: 'utf8', timeout: 15_000, windowsHide: true });
       const lines = (r.stdout || '').trim().split(/\r?\n/).filter(Boolean);
@@ -941,6 +963,7 @@ function createApp(opts = {}) {
   }
 
   function formatSigninTag(st, signinInfo, c) {
+    if (!enabled) return c.dim('签到未启用');
     if (!st.linked) {
       return st.blockedReason ? c.yellow('签到已暂停同步') : c.dim('签到未挂');
     }
@@ -965,7 +988,7 @@ function createApp(opts = {}) {
   }
 
   function profileSummary(p, db, st, balances, signinByAcct, c) {
-    const bal = balances.find(b => b && ((st.uid && b.uid === st.uid) || (st.name && b.name && b.name.toLowerCase() === st.name.toLowerCase())));
+    const bal = findBalance(balances, st);
     const signinInfo = st.name && signinByAcct ? signinByAcct[st.name.toLowerCase()] : null;
     const parts = [formatHealthTag(st, bal, c), formatSigninTag(st, signinInfo, c)];
     const mark = p.id === db.active ? c.cyan('  * ') : '    ';
@@ -977,14 +1000,15 @@ function createApp(opts = {}) {
     if (!db || !Array.isArray(db.profiles)) throw Error('账号清单格式无效');
     const seen = new Set();
     for (const p of db.profiles) {
-      if (!p || !validateProfileId(p.id, root) || seen.has(p.id)) {
+      if (!p || !validateProfileId(p.id, root) || seen.has(p.id.toLowerCase())) {
         throw Error(`账号目录配置无效: ${p && p.id}`);
       }
       if (p.boundUid !== undefined && typeof p.boundUid !== 'string') {
         throw Error(`boundUid 格式无效: ${p.id}`);
       }
-      seen.add(p.id);
+      seen.add(p.id.toLowerCase());
     }
+    if (db.revision !== undefined && (!Number.isSafeInteger(db.revision) || db.revision < 0)) throw Error('账号清单版本无效');
     if (!db.profiles.some(p => p.id === db.active && !p.hidden)) {
       throw Error('当前默认账号配置无效（可能已被隐藏或删除）');
     }
@@ -1002,31 +1026,98 @@ function createApp(opts = {}) {
     }
   }
 
-  function save(db) {
-    atomicWriteJson(profilesFile, db);
-  }
-
-  function select(db, id) {
-    check(id);
-    const prev = db.active;
-    db.active = id;
-    save(db);
-    if (prev !== id) {
-      const fromName = (db.profiles.find(p => p.id === prev) || {}).name || prev;
-      const toName = (db.profiles.find(p => p.id === id) || {}).name || id;
-      log('INFO', `Switched active profile: ${fromName} -> ${toName}`);
+  // Publish a non-empty directory. A stale owner can only remove its own unique marker.
+  function mutate(change) {
+    const lock = profilesFile + '.lock';
+    const owner = process.pid + '-' + crypto.randomUUID();
+    const stage = lock + '.' + owner;
+    const deadline = Date.now() + 3000;
+    fs.mkdirSync(stage);
+    fs.writeFileSync(path.join(stage, owner), '');
+    let held = false;
+    try {
+      for (;;) {
+        try { fs.renameSync(stage, lock); held = true; break; }
+        catch (e) {
+          if (!['EEXIST','ENOTEMPTY','EPERM','EACCES','EBUSY'].includes(e.code)) throw e;
+          if (Date.now() >= deadline) throw Error('其他进程正在修改账号清单，请稍后重试');
+          try {
+            const files = fs.readdirSync(lock);
+            if (!files.length) fs.rmdirSync(lock);
+            else if (files.length === 1 && /^\d+-[a-f0-9-]+$/.test(files[0])) {
+              try { process.kill(Number(files[0].split('-')[0]), 0); }
+              catch (dead) {
+                if (dead.code === 'ESRCH') fs.unlinkSync(path.join(lock, files[0]));
+              }
+            }
+          } catch (retry) { if (!['ENOENT','ENOTEMPTY','EPERM','EACCES'].includes(retry.code)) throw retry; }
+          sleepSync(30);
+        }
+      }
+      const db = load();
+      const previous = JSON.stringify(db);
+      change(db);
+      if (JSON.stringify(db) !== previous) {
+        db.revision = (db.revision || 0) + 1;
+        atomicWriteJson(profilesFile + '.bak', JSON.parse(previous));
+        atomicWriteJson(profilesFile, db);
+      }
+      return db;
+    } finally {
+      const dir = held ? lock : stage;
+      fs.unlinkSync(path.join(dir, owner));
+      try { fs.rmdirSync(dir); } catch (e) {
+        if (!['ENOENT','ENOTEMPTY'].includes(e.code)) log('WARN', 'Lock cleanup: ' + e.code);
+      }
     }
   }
 
-  function add(db, rawName) {
-    const v = validateProfileName(rawName, db.profiles);
-    if (!v.ok) throw Error(v.error);
-    const id = 'id-' + crypto.randomUUID().replaceAll('-', '');
-    fs.mkdirSync(home(id));
-    fs.mkdirSync(path.join(home(id), '.codebuddy'));
-    db.profiles.push({ id, name: v.name });
-    select(db, id);
-    log('INFO', `Added profile: ${v.name} (${id})`);
+  function assertIdentity(p, auth, conflict) {
+    if (conflict) throw Error('账号撞号，请在终端按 L 修复登录');
+    if (p.boundUid && auth.ok && auth.uid !== p.boundUid) throw Error('身份与绑定不符，请按 L 修复登录');
+    if (!auth.ok && auth.exists) throw Error('凭据无法读取，请按 L 修复登录');
+  }
+
+  function select(id) {
+    return mutate(db => {
+      const p = db.profiles.find(x => x.id === id && !x.hidden);
+      if (!p) throw Error('账号不存在或已隐藏');
+      check(id);
+      const { authMap, conflicts } = collectAuthState(db.profiles);
+      assertIdentity(p, authMap[id], conflicts.get(id));
+      db.active = id;
+    });
+  }
+
+  function setHidden(id, hidden) {
+    return mutate(db => {
+      const p = db.profiles.find(x => x.id === id);
+      if (!p || db.active === id) throw Error('账号不存在或已是当前账号');
+      p.hidden = hidden;
+    });
+  }
+
+  function bindIdentity(id, expected, previous) {
+    return mutate(db => {
+      const p = db.profiles.find(x => x.id === id && !x.hidden);
+      const { authMap, conflicts } = collectAuthState(db.profiles);
+      const auth = authMap[id];
+      if (!p || p.boundUid !== previous || !auth.ok || auth.uid !== expected ||
+          auth.expired || auth.logoutMarker || conflicts.has(id)) throw Error('账号身份已变化，请重新确认');
+      p.boundUid = expected;
+    });
+  }
+
+  function add(rawName) {
+    return mutate(db => {
+      const v = validateProfileName(rawName, db.profiles);
+      if (!v.ok) throw Error(v.error);
+      const id = 'id-' + crypto.randomUUID().replaceAll('-', '');
+      fs.mkdirSync(home(id));
+      fs.mkdirSync(path.join(home(id), '.codebuddy'));
+      db.profiles.push({ id, name: v.name });
+      db.active = id;
+    });
   }
 
   function collectAuthState(profiles) {
@@ -1044,7 +1135,6 @@ function createApp(opts = {}) {
       const rootReal = fs.realpathSync.native(root);
       if (baseReal === rootReal || baseReal.startsWith(rootReal + path.sep)) return;
 
-      const expected = new Set();
       for (const p of db.profiles) {
         const projects = path.join(home(p.id), '.codebuddy', 'projects');
         let names;
@@ -1060,7 +1150,6 @@ function createApp(opts = {}) {
           try { real = fs.realpathSync.native(src); } catch { continue; }
           const linkName = `profile-${label}-${name}`;
           const link = path.join(base, linkName);
-          expected.add(linkName.toLowerCase());
           try {
             let linkStat = null;
             try { linkStat = fs.lstatSync(link); } catch {}
@@ -1069,7 +1158,7 @@ function createApp(opts = {}) {
               let existingReal = '';
               try { existingReal = fs.realpathSync.native(link); } catch {}
               if (existingReal.toLowerCase() === real.toLowerCase()) continue;
-              fs.rmdirSync(link);
+              continue; // Do not replace links owned by other tools or installations.
             }
             fs.symlinkSync(real, link, 'junction');
           } catch (e) {
@@ -1078,43 +1167,27 @@ function createApp(opts = {}) {
         }
       }
 
-      // 清理已失效或已移除 profile 遗留的 profile-* junction
-      let baseEntries = [];
-      try { baseEntries = fs.readdirSync(base); } catch {}
-      for (const entryName of baseEntries) {
-        if (!entryName.startsWith('profile-')) continue;
-        const full = path.join(base, entryName);
-        try {
-          const lst = fs.lstatSync(full);
-          if (!lst.isSymbolicLink()) continue;
-          let targetExists = false;
-          try { targetExists = fs.existsSync(fs.realpathSync.native(full)); } catch {}
-          if (!expected.has(entryName.toLowerCase()) || !targetExists) {
-            fs.rmdirSync(full);
-            log('INFO', `Pruned stale project junction: ${entryName}`);
-          }
-        } catch (e) {
-          log('WARN', `Prune junction failed (${entryName}): ${e.message}`);
-        }
-      }
     } catch (e) {
       log('WARN', `syncProjectLinks failed: ${e.message}`);
     }
   }
 
-  function run(db, args) {
+  function run(db, args, repair = false) {
     check(db.active);
-    syncProjectLinks(db);
-
+    if (!entry || !path.isAbsolute(entry) || !fs.existsSync(entry)) {
+      throw Error('未找到官方 CodeBuddy CLI，请安装或在 bin/config.json 指定 codebuddyEntry');
+    }
     const quick = isQuickInfoArgs(args);
+    if (!quick) syncProjectLinks(db);
     const nonInteractive = isNonInteractiveArgs(args);
 
-    if (!process.env.BUDDY_MENU_CHILD && !quick) {
+    if (!quick && !repair) {
       const activeProfile = db.profiles.find(p => p.id === db.active);
       if (activeProfile) {
         const { authMap, conflicts } = collectAuthState(db.profiles);
         const auth = authMap[activeProfile.id];
         const conflictWith = conflicts.get(activeProfile.id) || null;
+        assertIdentity(activeProfile, auth, conflictWith);
         const reg = loadAutoRegistry();
         // 先用纯本地检查判断，仅在确有必要时才调用 Python 绑定，绝不往 stdout 输出
         const checkOnly = ensureAutoSignin(activeProfile, auth, conflictWith, reg, { allowBind: false });
@@ -1172,13 +1245,12 @@ function createApp(opts = {}) {
   }
 
   async function launchAndSync(id, loginFlow) {
+    fs.mkdirSync(path.join(root, 'workspace'), { recursive: true });
     const startAuth = readProfileAuth(id);
     const startMtime = startAuth.ok ? startAuth.mtimeMs : 0;
-    const childEnv = Object.assign({}, process.env, { BUDDY_MENU_CHILD: '1' });
-    const child = cp.spawn(process.execPath, [__filename, 'selected', id], {
+    const child = cp.spawn(process.execPath, [__filename, loginFlow ? 'repair' : 'selected', id], {
       stdio: 'inherit',
       cwd: path.join(root, 'workspace'),
-      env: childEnv,
     });
 
     let lastMtime = startMtime;
@@ -1243,8 +1315,7 @@ function createApp(opts = {}) {
         post.ensure = res;
         // 首次登录且无冲突无错时自动锁定 boundUid，防止以后误登覆盖
         if (st && st.ok && !st.expired && !st.logoutMarker && !conflictWith && !prof.boundUid) {
-          prof.boundUid = st.uid;
-          save(fresh);
+          bindIdentity(id, st.uid, prof.boundUid);
           log('INFO', `Locked boundUid for profile=${prof.name} -> ${uidHint(st.uid)}`);
         }
       }
@@ -1286,6 +1357,7 @@ function createApp(opts = {}) {
         const signinByAcct = parseSigninStatus(reg);
 
         // 汇总总积分池与今日签到进度（仅统计当前可见配置）
+        const counted = new Set();
         let totalCredits = 0;
         let balCount = 0;
         let linkedCount = 0;
@@ -1293,8 +1365,9 @@ function createApp(opts = {}) {
         const linkedNames = [];
         for (const p of visible) {
           const st = states[p.id];
-          const bal = balRes.accounts.find(b => b && ((st.uid && b.uid === st.uid) || (st.name && b.name && b.name.toLowerCase() === st.name.toLowerCase())));
-          if (bal && bal.ok && Number.isFinite(Number(bal.remaining))) {
+          const bal = findBalance(balRes.accounts, st);
+          if (bal && bal.ok && !counted.has(st.uid) && Number.isFinite(Number(bal.remaining))) {
+            counted.add(st.uid);
             totalCredits += Number(bal.remaining);
             balCount++;
           }
@@ -1374,24 +1447,28 @@ function createApp(opts = {}) {
             if (!p) throw Error('无效编号');
             if (p === current) throw Error('请先切换到其他账号');
             if (remove && !(await yes(`移出 ${p.name}？保留本地数据，随时可按 R 恢复 [y/N] `))) continue;
-            p.hidden = remove;
-            save(db);
+            setHidden(p.id, remove);
             log('INFO', `${remove ? 'Hidden' : 'Restored'} profile: ${p.name} (${p.id})`);
             continue;
           }
 
           if (cmd === 'A') {
-            add(db, (await ask('新账号备注（无空格、非符号开头，添加后设为默认）> ')) || '');
-          } else if (cmd !== 'L') {
+            db = add((await ask('新账号备注（无空格、非符号开头，添加后设为默认）> ')) || '');
+          } else if (cmd === 'L') {
+            const pick = visible.length > 1 ? await ask('登录账号编号（回车使用当前配置，不切换默认）> ') : '';
+            const chosen = pick ? visible[Number(pick) - 1] : current;
+            if (!chosen) throw Error('无效编号');
+            db = { ...db, active: chosen.id };
+          } else {
             const p = visible[Number(cmd) - 1];
             if (!p) throw Error('无效编号');
-            select(db, p.id);
+            db = select(p.id);
           }
 
           const target = db.profiles.find(p => p.id === db.active);
           const freshAuth = collectAuthState(db.profiles);
           const targetSt = ensureAutoSignin(target, freshAuth.authMap[target.id], freshAuth.conflicts.get(target.id) || null, reg, { allowBind: true });
-          const targetBal = balRes.accounts.find(b => b && ((targetSt.uid && b.uid === targetSt.uid) || (targetSt.name && b.name && b.name.toLowerCase() === targetSt.name.toLowerCase())));
+          const targetBal = findBalance(balRes.accounts, targetSt);
 
           console.log(`\n当前配置：${c.bold(target.name)}`);
           console.log(describeEnsure(target, targetSt));
@@ -1431,11 +1508,12 @@ function createApp(opts = {}) {
               const fresh = load();
               const fp = fresh.profiles.find(x => x.id === post.profile.id);
               const { authMap, conflicts } = collectAuthState(fresh.profiles);
-              if (conflicts.get(fp.id)) {
+              if (!fp || conflicts.get(fp.id)) {
                 console.log(c.red('该账号与另一个配置撞号，已取消更新绑定。'));
               } else {
+                if (!fp || !authMap[fp.id].ok || authMap[fp.id].uid !== post.auth.uid) throw Error('账号已变化，请重试');
+                bindIdentity(fp.id, post.auth.uid, post.profile.boundUid);
                 fp.boundUid = post.auth.uid;
-                save(fresh);
                 const r = ensureAutoSignin(fp, authMap[fp.id], null, loadAutoRegistry(), { allowBind: true, allowUidChange: true });
                 console.log(describeEnsure(fp, r));
               }
@@ -1461,7 +1539,11 @@ function createApp(opts = {}) {
     home,
     profileAuthPath,
     load,
-    save,
+    enabled,
+    entry,
+    log,
+    setHidden,
+    bindIdentity,
     check,
     select,
     add,
@@ -1489,6 +1571,11 @@ if (require.main === module) {
       console.error(e.message || String(e));
       process.exitCode = 1;
     });
+  } else if (cmd === 'doctor') {
+    const ready = Boolean(app.entry && path.isAbsolute(app.entry) && fs.existsSync(app.entry));
+    process.stdout.write(JSON.stringify({ ok: ready, node: process.version, entry: app.entry || null,
+      workspace: fs.existsSync(path.join(app.root, 'workspace')), signinEnabled: app.enabled }));
+    if (!ready) process.exitCode = 1;
   } else if (cmd === 'watch') {
     try {
       app.watchAlerts();
@@ -1499,10 +1586,8 @@ if (require.main === module) {
   } else if (cmd === 'set-active') {
     try {
       const targetId = process.argv[3];
-      const db = app.load();
-      const target = db.profiles.find(p => p.id === targetId && !p.hidden);
-      if (!target) throw Error('账号不存在或已隐藏');
-      app.select(db, target.id);
+      const db = app.select(targetId);
+      const target = db.profiles.find(p => p.id === targetId);
       const { authMap, conflicts } = app.collectAuthState(db.profiles);
       const conflictWith = conflicts.get(target.id) || [];
       process.stdout.write(JSON.stringify({
@@ -1527,11 +1612,17 @@ if (require.main === module) {
       const force = process.argv.includes('--refresh');
       const cachedOnly = !force && process.argv.includes('--cached');
       const balRes = app.getBalances(force, cachedOnly);
+      const counted = new Set();
+      let total = 0;
       const rows = visible.map(p => {
         const auth = authMap[p.id];
         const conflictWith = conflicts.get(p.id) || [];
         const st = app.ensureAutoSignin(p, auth, conflictWith.length ? conflictWith : null, reg, { allowBind: false });
-        const bal = balRes.accounts.find(b => b && ((st.uid && b.uid === st.uid) || (st.name && b.name && b.name.toLowerCase() === st.name.toLowerCase())));
+        const bal = findBalance(balRes.accounts, st);
+        if (bal && bal.ok && !counted.has(st.uid) && Number.isFinite(Number(bal.remaining))) {
+          counted.add(st.uid);
+          total += Number(bal.remaining);
+        }
         const sInfo = st.name && signinByAcct[st.name.toLowerCase()] ? signinByAcct[st.name.toLowerCase()] : null;
         return {
           id: p.id,
@@ -1545,20 +1636,21 @@ if (require.main === module) {
           balance: bal && bal.ok && Number.isFinite(Number(bal.remaining)) ? Number(bal.remaining) : null,
           balanceStatus: bal ? String(bal.status || (bal.ok ? 'ok' : 'error')) : '',
           balanceError: bal && !bal.ok ? String(bal.error || '') : '',
+          signinEnabled: app.enabled,
           todaySigned: Boolean(sInfo && sInfo.todaySigned),
           streakDays: sInfo && sInfo.streakDays !== null && sInfo.streakDays !== undefined ? sInfo.streakDays : null,
           signinError: Boolean(sInfo && sInfo.needsAttention),
           signinResult: sInfo ? sInfo.result : '',
         };
       });
-      const total = rows.reduce((sum, r) => sum + (r.balanceOk ? r.balance : 0), 0);
       const hasAnyBalance = rows.some(r => r.balanceOk);
       const threshold = Number(process.env.CB_BALANCE_ALERT_THRESHOLD) > 0 ? Number(process.env.CB_BALANCE_ALERT_THRESHOLD) : 10;
       process.stdout.write(JSON.stringify({
         ok: true,
         active: db.active,
         total: hasAnyBalance ? Math.round(total * 100) / 100 : null,
-        updatedAt: balRes.ts || Date.now(),
+        revision: db.revision || 0,
+        updatedAt: balRes.ts || 0,
         fromCache: Boolean(balRes.fromCache),
         threshold,
         error: balRes.error || '',
@@ -1572,10 +1664,14 @@ if (require.main === module) {
   } else {
     try {
       const db = app.load();
+      if (cmd === 'repair') {
+        if (!db.profiles.some(p => p.id === process.argv[3] && !p.hidden)) throw Error('账号不可用');
+        db.active = process.argv[3];
+      }
       if (cmd === 'selected' && db.active !== process.argv[3]) {
         throw Error('默认账号已变化，请重新选择');
       }
-      app.run(db, process.argv.slice(3));
+      app.run(db, process.argv.slice(['selected','repair'].includes(cmd) ? 4 : 3), cmd === 'repair');
     } catch (e) {
       app.log('ERROR', `run fatal: ${e && e.stack ? e.stack : e}`);
       console.error(e.message || String(e));

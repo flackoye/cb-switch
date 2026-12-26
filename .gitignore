@@ -21,3 +21,9 @@ balance-alert-state.json
 alert-watch-state.json
 .DS_Store
 Thumbs.db
+
+profiles.json.bak
+profiles.json.lock*/
+*.lock/
+workbuddy-auto-signin/
+default/

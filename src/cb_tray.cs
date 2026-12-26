@@ -787,7 +787,7 @@ namespace CBSwitchTray
 
             string detail = r.name + " · " + BuildSubText(r, isBad, isLow);
             if (r.sampledAt > 0) detail += "\n余额记录  " + DateTimeOffset.FromUnixTimeMilliseconds(r.sampledAt).ToLocalTime().ToString("MM-dd HH:mm:ss");
-            if (r.blockedReason == "uid_mismatch" || r.blockedReason == "duplicate_uid") detail += "\n终端按 L 修复登录";
+            if (r.blockedReason == "uid_mismatch" || r.blockedReason == "duplicate_uid") detail += "\n终端 → 管理 → 登录修复";
             card.ToolTip = detail + "\n右键在终端改名";
             card.MouseRightButtonUp += (s, e) => { e.Handled = true; HideAnimated(); _onRename(r); };
 

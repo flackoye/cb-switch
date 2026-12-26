@@ -110,7 +110,7 @@ function render(view, columns, rows, color) {
     line('amber',summary);
   }
   if (tabs) {
-    if (w < 44) line('mint',tabs[tab]+'  ·  Tab 切换');
+    if (w < tabs.length*10-2) line('mint',tabs[tab]+'  ·  Tab 切换');
     else lines.push(tabs.map((t,i)=>i!==tab ? paint('muted','  '+t+'  ') :
       color ? '\x1b[48;2;44;199;167m'+paint('ink','  '+t+'  ') : '[ '+t+' ]').join('  '));
   } else line('mint',' › '+title);
@@ -146,8 +146,7 @@ function render(view, columns, rows, color) {
     border('╰','╯');
     lines.push('');
   } else line(notice?'amber':'muted',info);
-  line('mint',hint);
-  if (view.extra && lines.length<rows) line('muted',view.extra);
+  if (hint) line('mint',w<46 ? hint.replaceAll('    ',' ') : hint);
   return lines.slice(0,rows).join('\r\n');
 }
 

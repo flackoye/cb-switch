@@ -1,7 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { screen } = require('./screen.cjs');
-const tabs = ['账号','项目','设置','诊断'];
+const tabs = ['账号','管理','项目','设置','诊断'];
 const settings = [
   ['theme','托盘主题',['system','light','dark'],['跟随系统','浅色','深色'],'调整托盘外观，终端沿用你的配色'],
   ['refreshMinutes','余额刷新间隔',[1,5,10,15,30,60],null,'打开托盘时检查缓存，间隔范围为 1 至 1440 分钟'],
@@ -21,9 +21,9 @@ function choices([key,,values,labels],current) {
 const item = (label,detail,tone) => ({cells:[label],detail,tones:[tone]});
 const quit = Symbol('quit');
 async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.stdout)) {
-  let app, data, tab=direct==='settings'?2:0, notice='', base, forced=false;
-  let navigating=false;
-  const cursor = [0,0,0,0];
+  let app, data, tab=direct==='settings'?tabs.indexOf('设置'):0, notice='', base, forced=false;
+  let navigating=false, receivedKey=false;
+  const cursor = tabs.map(()=>0);
   function refresh() {
     app = factory();
     data = app.menuData(forced);
@@ -37,6 +37,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
   async function read(view) {
     ui.show({...base,...view});
     const k=await ui.read();
+    receivedKey=true;
     if (k.ctrl && ['c','d'].includes(k.name)) throw quit;
     return k;
   }
@@ -45,20 +46,17 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     if (!n) throw Error('暂无可选项');
     index=Math.min(index,n-1);
     while (true) {
-      const k=await read({hint:'↑↓ 选择    Enter 确认    Esc 返回',...view,index,notice});
-      notice='';
+      const k=await read({hint:'Esc 返回    ↑↓ 选择    Enter 确认',...view,index,notice});
       const key=k.name;
       if (key==='escape') return null;
-      if (view.discard && ['up','down','home','end'].includes(key)) {
-        view.discard(index);
-        return {index:key==='home'?0:key==='end'?n-1:(index+(key==='up'?-1:1)+n)%n,key:'move'};
+      if (key==='up' || key==='down') {
+        index=(index+(key==='up'?-1:1)+n)%n;
+        notice='';
+      } else if (view.tabs && key==='tab') return {index,key,shift:k.shift};
+      else if (!view.readOnly && (key==='return' || key==='enter')) {
+        notice='';
+        return {index,key:'return'};
       }
-      if (key==='up' || key==='down') index=(index+(key==='up'?-1:1)+n)%n;
-      else if (key==='home') index=0;
-      else if (key==='end') index=n-1;
-      else if (key==='return' || key==='enter') return {index,key:'return'};
-      else if (view.tabs && (key==='tab' || view.keys.includes(key))) return {index,key,shift:k.shift};
-      else if (!view.tabs && ['left','right'].includes(key)) index=(index+(key==='left'?-1:1)+n)%n;
     }
   }
   async function pick(title,items,index=0) {
@@ -70,7 +68,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
   async function text(title,help) {
     let value='';
     while (true) {
-      const k=await read({title,items:[],input:value,help,hint:'Enter 确认    Esc 取消    Ctrl+U 清空'});
+      const k=await read({title,items:[],input:value,help,hint:'Esc 取消    Enter 确认'});
       if (k.name==='escape') return;
       if (k.name==='return'||k.name==='enter') return value.trim() || undefined;
       if (k.name==='backspace') value=[...value].slice(0,-1).join('');
@@ -79,62 +77,40 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     }
   }
   async function preferences() {
-    const pending=settings.map(spec=>{
-      const options=choices(spec,app.prefs[spec[0]]);
-      const saved=options.findIndex(x=>x.value===app.prefs[spec[0]]);
-      return {options,saved,pos:saved};
+    const items=settings.map(spec=>{
+      const [key,label,,,detail]=spec;
+      const options=choices(spec,app.prefs[key]);
+      const saved=options.findIndex(o=>o.value===app.prefs[key]);
+      return {cells:[label,options[saved].label],tones:[null,'mint'],detail,options,saved};
     });
-    while (true) {
-      const items=settings.map(([,label,,,help],i)=>{
-        const {options,saved,pos}=pending[i];
-        const changed=pos!==saved;
-        return {cells:[label,'← '+options[pos].label+' →',changed?'待保存':'✓'],
-          tones:[null,changed?'amber':'mint',changed?'amber':'green'],
-          detail:changed?'当前为 '+options[saved].label+'  ·  Enter 保存，Esc 放弃':help};
-      });
-      const a=await home(items,{keys:['left','right'],discard:i=>{pending[i].pos=pending[i].saved;},head:['偏好设置','选项','状态'],
-        widths:w=>[Math.min(24,Math.floor(w*.37)),Math.min(24,Math.floor(w*.39))],
-        hint:'↑↓ 选择    ←→ 调整    Enter 保存    Tab 切换    Esc 返回'});
-      if (!a) return;
-      if (a.key==='move') continue;
-      const i=a.index, [key,label,,labels,help]=settings[i], p=pending[i];
-      if (a.key==='left'||a.key==='right') {
-        p.pos=(p.pos+(a.key==='left'?-1:1)+p.options.length)%p.options.length;
-        continue;
-      }
-      if (p.pos===p.saved) {
-        const selected=await pick(label,p.options.map((o,j)=>item(o.label+(j===p.saved?'   ✓':''),help,j===p.saved?'green':null)),p.saved);
-        if (selected===undefined) continue;
-        p.pos=selected;
-      }
-      let value=p.options[p.pos].value;
-      if (value===undefined && !labels) {
-        const v=await text(label,help);
-        if (!v) {p.pos=p.saved;continue;}
-        value=Number(v);
-      }
-      if (key==='signinMode' && value==='auto' &&
-          !await confirm('启用自动联动？','开启凭据快照同步和在线查询，不会新建计划任务')) {
-        p.pos=p.saved;continue;
-      }
-      guard();
-      if (value!==app.prefs[key]) app.save(key,value);
-      notice='✓ '+label+'  ·  '+(labels ? p.options[p.pos].label : value);
-      return;
+    const a=await home(items,{head:['偏好设置','当前值'],widths:w=>[Math.min(26,Math.floor(w*.48))]});
+    if (!a) return;
+    const [key,label,,,help]=settings[a.index];
+    const {options,saved}=items[a.index];
+    const selected=await pick(label,options.map((o,i)=>item(o.label+(i===saved?'   ✓':''),help,i===saved?'green':null)),saved);
+    if (selected===undefined || selected===saved) return;
+    let value=options[selected].value;
+    if (value===undefined) {
+      const v=await text(label,help);
+      if (!v) return;
+      value=Number(v);
     }
+    if (key==='signinMode' && value==='auto' &&
+        !await confirm('启用自动联动？','开启凭据快照同步和在线查询，不会新建计划任务')) return;
+    guard();
+    app.save(key,value);
+    notice='✓ 已保存  ·  '+label;
   }
   async function home(items,opts={}) {
-    const a=await choose({tabs,tab,items, ...opts,keys:['q','p','k','s','b',...(opts.keys||[])]},cursor[tab]);
-    navigating=!a || ['tab','k','p','s'].includes(a.key);
-    if (!a) { if (!tab) throw quit; tab=0; return; }
+    const hint=tab ? 'Esc 返回    ↑↓ 选择    Enter 打开    Tab 分区' :
+      'Esc 退出    ↑↓ 选择    Enter 切换    Tab 分区';
+    const a=await choose({tabs,tab,items,hint,...opts},cursor[tab]);
+    navigating=!a || a.key==='tab';
+    if (!a) { if (!tab) throw quit; tab=0; notice=''; return; }
     cursor[tab]=a.index;
-    if (a.key==='q') throw quit;
-    if (a.key==='tab') { tab=(tab+(a.shift?3:1))%4; return; }
-    if (a.key==='k'||a.key==='p') {tab=a.key==='k'?2:1;return;}
-    if (a.key==='s') {tab=3;return;}
-    if (a.key==='b') {
-      ui.show({...base,title:'刷新余额',items:[],notice:'正在读取余额…',hint:''});
-      forced=true;
+    if (a.key==='tab') {
+      tab=(tab+tabs.length+(a.shift?-1:1))%tabs.length;
+      notice='';
       return;
     }
     return a;
@@ -147,8 +123,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       return {cells:[p ? p.name+(p.hidden?' (隐藏)':''):'不可用',r.dir],tones:[null,'muted'],detail:r.dir};
     });
     items.push(item('＋ 新建绑定','选择文件夹和账号，仅影响新开的 CLI','mint'));
-    const a=await home(items,{head:['绑定账号','项目文件夹'],widths:w=>[Math.min(24,Math.floor(w*.38))],
-      hint:'↑↓ 选择    Enter 管理    Tab 切换    Esc 返回'});
+    const a=await home(items,{head:['绑定账号','项目文件夹'],widths:w=>[Math.min(24,Math.floor(w*.38))]});
     if (!a) return;
     const rule=rules[a.index];
     let dir=rule?.dir;
@@ -187,7 +162,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     const row=data.snapshot.profiles.find(x=>x.id===p.id);
     const info=login?'请用隐私窗口打开登录链接，在 CLI 输入 /login':
       (!row?.loggedIn || row.severity==='error'?'此账号可能需要在 CLI 内执行 /login':'原有会话保持原账号');
-    const options=[item('返回账号列表',info),item(login?'启动登录修复':'启动 CodeBuddy',info,'mint')];
+    const options=[item('取消',info),item(login?'启动登录修复':'启动 CodeBuddy',info,'mint')];
     if (warnings.length && await pick('切换提醒',warnings.map(t=>item(t,t)))===undefined) return;
     if (await pick(title,options,login?1:0)!==1) return;
     guard();
@@ -214,40 +189,55 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
           p.signinError?'red':p.todaySigned?'green':'muted'],
         detail:p.name+'  ·  '+(p.active?'当前默认':'Enter 设为默认')+'  ·  '+health+'  ·  '+sign};
     });
-    const keys=['a','n','m','d','r','l'];
     const a=await home(items,{head:['账号  ✓ 默认','余额 / 状态','今日签到'],
-      widths:w=>[Math.min(27,Math.floor(w*.32)),Math.min(23,Math.floor(w*.31))],
-      hint:'↑↓ 选择    Enter 切换    → 操作    Tab 分区    Q 退出',
-      extra:'A 添加   N 改名   M 排序   D 隐藏   R 恢复   L 登录   B 刷新   P 项目   K 设置   S 诊断',
-      keys:[...keys,'right','space']});
+      widths:w=>[Math.min(27,Math.floor(w*.32)),Math.min(23,Math.floor(w*.31))]});
     if (!a) return;
     const p=visible[a.index];
-    let key=a.key;
-    if (key==='right'||key==='space') {
-      const i=await pick('账号操作  ·  '+p.name,[
-        item('＋ 添加账号','添加后设为默认'),item('✎ 修改备注',p.name),item('↕ 调整顺序',p.name),
-        item('− 隐藏账号','保留全部本地数据'),item('↶ 恢复账号','从隐藏列表选择'),item('登录修复','保持默认账号不变')
-      ]);
-      if (i===undefined) return;
-      key=keys[i];
-    }
+    if (p.id===db.active) { navigating=true; return; }
     guard();
-    if (key==='n') return rename(p);
-    if (key==='m') {
-      const i=await pick('移动 '+p.name+' 到',visible.map((x,j)=>item((j+1)+'   '+x.name+(x===p?'  ✓':''),'同步调整托盘顺序')),a.index);
-      if (i===undefined || i===a.index) return;
+    app.store.select(p.id);
+    const warnings=[];
+    app.warnings(t=>warnings.push(t));
+    notice='✓ 默认账号  ·  '+p.name+'    '+(warnings.join('  ') || '已有会话保持原账号');
+  }
+  async function manage() {
+    const {db,visible,current}=data;
+    const index=Math.min(cursor[0],visible.length-1);
+    const p=visible[index];
+    const actions=[
+      ['refresh','刷新余额','重新读取可用的余额数据'],
+      ['launch','启动 CodeBuddy','使用默认账号 '+current.name],
+      ['rename','修改备注',p.name],['move','调整顺序',p.name],
+      ['login','登录修复','修复 '+p.name+'，保持默认账号不变'],
+      ['add','添加账号','添加后设为默认'],['restore','恢复账号','从隐藏列表选择'],
+      ['hide','隐藏账号','隐藏 '+p.name+'，保留本地数据']
+    ];
+    const a=await home(actions.map(([,label,help])=>item(label,help)),{head:['管理  ·  '+p.name]});
+    if (!a) return;
+    const key=actions[a.index][0];
+    guard();
+    if (key==='refresh') {
+      ui.show({...base,title:'刷新余额',items:[],notice:'正在读取余额…',hint:''});
+      forced=true;
+      tab=0;
+      return;
+    }
+    if (key==='launch') return launch(current,false);
+    if (key==='rename') return rename(p);
+    if (key==='move') {
+      const i=await pick('移动 '+p.name+' 到',visible.map((x,j)=>item((j+1)+'   '+x.name+(x===p?'  ✓':''),'同步调整托盘顺序')),index);
+      if (i===undefined || i===index) return;
       guard();
       app.store.move(p.id,db.revision,i+1);
       cursor[0]=i;
       notice='✓ 顺序已更新';
-    } else if (key==='d') {
+    } else if (key==='hide') {
       if (p.id===db.active) throw Error('请先切换默认账号，再隐藏此账号');
-      if (await confirm('隐藏 '+p.name+'？','保留账号数据，按 R 可恢复')) {
-        guard();
-        app.store.setHidden(p.id,true);
-        notice='✓ 已隐藏 '+p.name;
-      }
-    } else if (key==='r') {
+      if (!await confirm('隐藏 '+p.name+'？','保留账号数据，可在管理中恢复')) return;
+      guard();
+      app.store.setHidden(p.id,true);
+      notice='✓ 已隐藏 '+p.name;
+    } else if (key==='restore') {
       const list=db.profiles.filter(x=>x.hidden);
       if (!list.length) throw Error('没有隐藏的账号');
       const i=await pick('恢复账号',list.map(x=>item(x.name,'恢复到账号列表')));
@@ -255,27 +245,22 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       guard();
       app.store.setHidden(list[i].id,false);
       notice='✓ 已恢复 '+list[i].name;
-    } else if (key==='l') return launch(p,true);
-    else {
-      let target=p;
-      if (key==='a') {
-        const name=await text('添加账号','输入不带空格的备注，添加后设为默认');
-        if (!name) return;
-        guard();
-        const added=app.store.add(name);
-        target=added.profiles.find(x=>x.id===added.active);
-        cursor[0]=visible.length;
-      } else app.store.select(p.id);
-      base={...base,snapshot:{...data.snapshot,profiles:app.store.load().profiles.filter(x=>!x.hidden)
-        .map(x=>({...x,active:x.id===target.id}))}};
-      notice='✓ 默认账号  ·  '+target.name;
-      await launch(target,false);
+    } else if (key==='login') return launch(p,true);
+    else if (key==='add') {
+      const name=await text('添加账号','输入不带空格的备注，添加后设为默认');
+      if (!name) return;
+      guard();
+      const added=app.store.add(name);
+      cursor[0]=added.profiles.filter(x=>!x.hidden).findIndex(x=>x.id===added.active);
+      notice='✓ 默认账号  ·  '+name;
     }
+    tab=0;
+    cursor[1]=0;
   }
   async function diagnostics() {
     const items=[item('运行诊断','检查默认账号、进程与路径，按配置探活凭据')];
     for (const x of app.activities(data)) items.push(item(x.title+'  +'+x.reward,x.accounts.join(', ')));
-    const a=await home(items,{hint:'Enter 查看    Tab 切换    Esc 返回'});
+    const a=await home(items);
     if (!a || a.index) return;
     guard();
     const lines=[];
@@ -290,7 +275,10 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
         }
       } else lines.push(...t.split('\n').filter(Boolean));
     });
-    await pick('诊断结果  ·  '+data.current.name, lines.map(t=>item(t.trim(),t)));
+    await choose({title:'诊断结果  ·  '+data.current.name,items:lines.map(t=>item(t.trim(),t)),
+      readOnly:true,hint:'Esc 返回账号    ↑↓ 浏览'});
+    tab=0;
+    navigating=true;
   }
   ui.open();
   try {
@@ -298,11 +286,14 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     cursor[0]=Math.max(0,data.visible.findIndex(p=>p.id===data.db.active));
     while (true) {
       try {
+        receivedKey=false;
         if (!notice) notice=data.snapshot.error;
         if (direct==='rename') await rename(data.visible.find(p=>p.id===id));
-        else await [accounts,projects,preferences,diagnostics][tab]();
+        else await [accounts,manage,projects,preferences,diagnostics][tab]();
       } catch (e) {
         if (e===quit) return;
+        // A broken view cannot recover by redrawing without input.
+        if (!receivedKey && !direct) throw e;
         notice='! '+e.message;
       }
       direct=null;

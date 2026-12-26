@@ -12,7 +12,7 @@ function fixture(keys) {
   const writes=[], views=[];
   const app={
     prefs:preferences({}), unchanged:()=>true, health:()=> '余额 33', signin:()=> '已签',
-    menuData:()=>({visible,db,snapshot:{profiles:visible.map(p=>({...p,active:p.id===db.active}))}}),
+    menuData:()=>({visible,db,current:visible.find(p=>p.id===db.active),snapshot:{profiles:visible.map(p=>({...p,active:p.id===db.active}))}}),
     save:(key,value)=>{writes.push([key,value]);app.prefs[key]=value;},
     store:{load:()=>db,select:id=>{writes.push(id);db.active=id;},move:(...args)=>writes.push(args),
       mapProject:(...args)=>writes.push(args)}, warnings:()=>{}
@@ -26,22 +26,22 @@ function fixture(keys) {
 }
 
 test('navigation and cancelled drafts never write, current check stays on the saved row',async()=>{
-  const f=fixture(['down','k','right','escape','p','return','down','escape','q']);
+  const f=fixture(['down','tab','tab','tab','return','down','escape','escape','tab','tab','return','down','escape','escape','escape']);
   await f.run();
   assert.deepEqual(f.writes,[]);
   assert.equal(f.views[1].index,1);
   assert.match(f.views[1].items[0].cells[0],/✓/);
-  assert.equal(f.views[3].items[0].cells[2],'待保存');
-  assert.equal(f.views.at(-1).tab,1);
+  assert.equal(f.views[6].index,1);
+  assert.equal(f.views.at(-1).tab,0);
 });
 test('account, position and project use the highlighted id and revision',async()=>{
-  const f=fixture(['down','return','escape','m','up','return','p','return','down','return','q']);
+  const f=fixture(['down','return','tab','down','down','down','return','up','return','tab','tab','return','down','return','escape','escape']);
   await f.run();
   assert.deepEqual(f.writes,['b',['b',7,1],['C:\\test','b',7]]);
 });
 test('all five settings work from arrows alone',async()=>{
-  const f=fixture(['tab','tab','return','down','return','down','right','return','down','right','return',
-    'down','right','return','down','right','return','q']);
+  const f=fixture(['tab','tab','tab','return','down','return',
+    ...Array(4).fill(['down','return','down','return']).flat(),'escape','escape']);
   await f.run();
   assert.deepEqual(f.writes,[['theme','light'],['refreshMinutes',10],['threshold',20],['notifications',false],['signinMode','read']]);
 });
@@ -54,7 +54,7 @@ test('ANSI key sequences, redraw and cleanup with a raw stream',async()=>{
   output.on('data',chunk=>{buf+=chunk.toString();});
   const run=start(()=>f.app,[],screen(input,output));
   output.emit('resize');
-  input.write('k\x1b[C\rq');
+  input.write('kqls\t\t\t\r\x1b[B\r\x03');
   await run;
   assert.deepEqual(f.writes,[['theme','light']]);
   assert.deepEqual(modes,[true,false]);
@@ -62,9 +62,9 @@ test('ANSI key sequences, redraw and cleanup with a raw stream',async()=>{
 });
 test('CJK clipping, control removal and short screen scrolling',async()=>{
   assert.equal(fit('工作abc',5),'工作…');
-  const f=fixture(['k','end','q']);
+  const f=fixture(['tab','tab','tab','up','escape','escape']);
   await f.run();
-  const view=f.views.at(-1);
+  const view=f.views.find(v=>v.tab===3 && v.index===4);
   const text=render({...view,notice:'\x1b[2J'},44,10,false);
   assert.match(text,/❯ 签到联动/);
   assert.ok(!text.includes('\x1b'));
@@ -72,7 +72,7 @@ test('CJK clipping, control removal and short screen scrolling',async()=>{
 });
 
 test('ribbon keeps its transparent center, blue and violet halves and aligned borders',async()=>{
-  const f=fixture(['q']);
+  const f=fixture(['escape']);
   await f.run();
   for (const [rows,height] of [[22,5],[26,7]]) {
     const rgb=render(f.views[0],88,rows,true);
@@ -88,4 +88,38 @@ test('ribbon keeps its transparent center, blue and violet halves and aligned bo
       assert.equal(plain.length,87);
     }
   }
+});
+
+test('letters, space and horizontal arrows are inert, Esc exits from accounts',async()=>{
+  const keys=[...'anmdrlbpksq','space','right','left','escape','down'];
+  const f=fixture(keys);
+  await f.run();
+  assert.deepEqual(keys,['down']);
+  assert.deepEqual(f.writes,[]);
+  assert.ok(f.views.every(v=>v.tab===0 && v.index===0 && v.hint.includes('Esc 退出')));
+});
+test('switch stays on accounts, repeated Enter does not launch or write again',async()=>{
+  const f=fixture(['down','return','return','escape']);
+  await f.run();
+  assert.deepEqual(f.writes,['b']);
+  assert.ok(f.views.every(v=>v.tab===0 && !v.notice?.startsWith('!')));
+});
+test('diagnostic results ignore Enter and return straight to accounts on Esc',async()=>{
+  const f=fixture(['tab','tab','tab','tab','return','return','s','escape','escape']);
+  f.app.activities=()=>[];
+  f.app.diagnose=(_,emit)=>emit('检查完成');
+  await f.run();
+  const report=f.views.filter(v=>v.readOnly);
+  assert.equal(report.length,3);
+  assert.equal(report[0].hint,'Esc 返回账号    ↑↓ 浏览');
+  assert.equal(f.views.at(-1).tab,0);
+});
+
+test('view errors before input close the terminal without looping',async()=>{
+  const f=fixture([]);
+  let closed=false, calls=0;
+  f.app.health=()=>{if (++calls===1) throw Error('bad view');return 'ok';};
+  await assert.rejects(start(()=>f.app,[],{open(){},close(){closed=true;},show(){},read(){return {name:'escape'};}}),/bad view/);
+  assert.equal(closed,true);
+  assert.equal(calls,1);
 });

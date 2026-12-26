@@ -384,7 +384,7 @@ function createApp(opts = {}) {
     const rule = (db.projects || []).filter(x => dir.startsWith(x.dir.toLowerCase()))
       .sort((a,b) => b.dir.length - a.dir.length)[0];
     if (!rule) return db.active;
-    if (!db.profiles.some(p => p.id === rule.id && !p.hidden)) throw Error('项目绑定账号已隐藏或移除，请在终端按 P 修改');
+    if (!db.profiles.some(p => p.id === rule.id && !p.hidden)) throw Error('项目绑定账号已隐藏或移除，请在终端「项目」中修改绑定');
     return rule.id;
   }
 

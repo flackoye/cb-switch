@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -11,13 +12,15 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
-using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
@@ -65,6 +68,9 @@ namespace CBSwitchTray
         public string theme { get; set; }
         public int refreshMinutes { get; set; }
         public int counted { get; set; }
+        public int linked { get; set; }
+        public int signed { get; set; }
+        public double threshold { get; set; }
         public string error { get; set; }
         public ProfileRow[] profiles { get; set; }
     }
@@ -86,34 +92,141 @@ namespace CBSwitchTray
         public string nodeExe { get; set; }
     }
 
+    public static class GlassNative
+    {
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
+        private const int DWMWCP_ROUND = 2;
+        private const int DWMSBT_NONE = 1;
+        private const int DWMSBT_TRANSIENTWINDOW = 3; // Acrylic transient popover
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MARGINS
+        {
+            public int Left;
+            public int Right;
+            public int Top;
+            public int Bottom;
+        }
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS pMarInset);
+
+        public static bool IsWin11OrLater()
+        {
+            try
+            {
+                using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", false))
+                {
+                    if (key != null)
+                    {
+                        string buildStr = key.GetValue("CurrentBuildNumber") as string;
+                        int build;
+                        if (int.TryParse(buildStr, out build)) return build >= 22000;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static bool CanUseGlass()
+        {
+            if (SystemParameters.HighContrast) return false;
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false))
+                {
+                    if (key != null)
+                    {
+                        object v = key.GetValue("EnableTransparency");
+                        if (v is int) return ((int)v) != 0;
+                    }
+                }
+            }
+            catch { }
+            return true;
+        }
+
+        public static bool AnimationsEnabled()
+        {
+            try { return SystemParameters.ClientAreaAnimation; }
+            catch { return true; }
+        }
+
+        public static bool ApplyWin11Acrylic(Window win, bool isLight, bool enableGlass)
+        {
+            if (win == null || !IsWin11OrLater()) return false;
+            try
+            {
+                var helper = new WindowInteropHelper(win);
+                IntPtr hwnd = helper.Handle;
+                if (hwnd == IntPtr.Zero) return false;
+
+                var src = HwndSource.FromHwnd(hwnd);
+                if (src != null && src.CompositionTarget != null)
+                {
+                    src.CompositionTarget.BackgroundColor = Colors.Transparent;
+                }
+
+                var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+                DwmExtendFrameIntoClientArea(hwnd, ref margins);
+
+                int dark = isLight ? 0 : 1;
+                DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+
+                int corner = DWMWCP_ROUND;
+                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+
+                int backdrop = enableGlass ? DWMSBT_TRANSIENTWINDOW : DWMSBT_NONE;
+                int hr = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
+                return hr == 0;
+            }
+            catch { return false; }
+        }
+    }
+
     public static class Palette
     {
         public static bool IsLight { get; private set; }
 
-        // 动态主题色板（Claude 暖米白纸感 / Claude Code 暖炭灰）
-        public static MediaColor Paper;
-        public static MediaColor CardActive;
+        // Cool-Bone (冷骨) architectural palette distilled from Apple HIG restraint & WCAG AA (>= 5.3:1).
+        // Liquid Glass uses Regular translucent fill over Win11 Acrylic with opaque fallback when disabled.
+        public static MediaColor Surface;
+        public static MediaColor SurfaceGlass;
+        public static MediaColor RowActive;
+        public static MediaColor RowActiveGlass;
         public static MediaColor RowHover;
-        public static MediaColor RowError;
+        public static MediaColor RowHoverGlass;
+        public static MediaColor RowActiveHover;
         public static MediaColor RowErrorHover;
         public static MediaColor Hairline;
-        public static MediaColor HoverBorder;
-        public static MediaColor ActiveBorder;
-        public static MediaColor ErrorBorder;
+        public static MediaColor GlassRimTop;
+        public static MediaColor GlassRimMid;
+        public static MediaColor GlassRimBottom;
+        public static MediaColor SheenColor;
+        public static MediaColor RippleColor;
         public static MediaColor Ink;
+        public static MediaColor InkSecondary;
         public static MediaColor Muted;
         public static MediaColor Subtle;
-        public static MediaColor Terracotta;
-        public static MediaColor TerracottaDark;
-        public static MediaColor TerracottaTint;
-        public static MediaColor Sage;
+        public static MediaColor Accent;
+        public static MediaColor AccentHover;
         public static MediaColor Amber;
         public static MediaColor Crimson;
+        public static MediaColor ShadowColor;
         public static double ShadowOpacity;
 
-        public static readonly MediaFontFamily SerifFont = new MediaFontFamily("Newsreader 14pt, Newsreader 14pt CJK, Georgia, Microsoft YaHei UI");
-        public static readonly MediaFontFamily MonoFont = new MediaFontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
-        public static readonly MediaFontFamily SansFont = new MediaFontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI");
+        // Option A (Claude desktop/web editorial pairing):
+        // Newsreader 24pt/14pt + Newsreader 14pt CJK (zero YaHei fallback) + Noto Sans SC + Cascadia Mono
+        public static readonly MediaFontFamily DisplayFont = new MediaFontFamily("Newsreader 24pt, Newsreader 14pt CJK, Georgia, Noto Sans SC");
+        public static readonly MediaFontFamily SerifFont = new MediaFontFamily("Newsreader 14pt, Newsreader 14pt CJK, Georgia, Noto Sans SC");
+        public static readonly MediaFontFamily MonoFont = new MediaFontFamily("Cascadia Mono, Consolas, Noto Sans SC");
+        public static readonly MediaFontFamily SansFont = new MediaFontFamily("Noto Sans SC, Segoe UI Variable Text, Microsoft YaHei UI");
 
         static Palette()
         {
@@ -159,48 +272,107 @@ namespace CBSwitchTray
             IsLight = isLight;
             if (isLight)
             {
-                Paper          = MediaColor.FromRgb(0xFA, 0xF9, 0xF5);
-                CardActive     = MediaColor.FromRgb(0xFF, 0xFF, 0xFF);
-                RowHover       = MediaColor.FromRgb(0xF1, 0xEE, 0xE6);
-                RowError       = MediaColor.FromRgb(0xFB, 0xF1, 0xF0);
-                RowErrorHover  = MediaColor.FromRgb(0xF6, 0xE5, 0xE3);
-                Hairline       = MediaColor.FromRgb(0xE6, 0xE1, 0xD6);
-                HoverBorder    = MediaColor.FromRgb(0xDD, 0xD6, 0xC8);
-                ActiveBorder   = MediaColor.FromRgb(0xE3, 0xA8, 0x92);
-                ErrorBorder    = MediaColor.FromRgb(0xE8, 0xB8, 0xB3);
-                Ink            = MediaColor.FromRgb(0x1F, 0x1E, 0x1D);
-                Muted          = MediaColor.FromRgb(0x75, 0x70, 0x67);
-                Subtle         = MediaColor.FromRgb(0x96, 0x90, 0x86);
-                Terracotta     = MediaColor.FromRgb(0xD9, 0x77, 0x57);
-                TerracottaDark = MediaColor.FromRgb(0xB8, 0x51, 0x30);
-                TerracottaTint = MediaColor.FromRgb(0xF7, 0xE8, 0xE1);
-                Sage           = MediaColor.FromRgb(0x2E, 0x7D, 0x5B);
-                Amber          = MediaColor.FromRgb(0xC2, 0x7A, 0x1B);
-                Crimson        = MediaColor.FromRgb(0xC0, 0x39, 0x2B);
-                ShadowOpacity  = 0.16;
+                Surface        = MediaColor.FromRgb(0xF7, 0xF8, 0xF9); // Opaque cool porcelain bone fallback
+                SurfaceGlass   = MediaColor.FromArgb(0xC2, 0xF6, 0xF8, 0xFA); // ~76% Regular frosted glass tint
+                RowActive      = MediaColor.FromRgb(0xEC, 0xED, 0xF0);
+                RowActiveGlass = MediaColor.FromArgb(0x6E, 0xE2, 0xE5, 0xEB); // ~43% subtle frosted inset
+                RowHover       = MediaColor.FromRgb(0xF0, 0xF1, 0xF3);
+                RowHoverGlass  = MediaColor.FromArgb(0x58, 0xE8, 0xEB, 0xF0);
+                RowActiveHover = MediaColor.FromRgb(0xE4, 0xE6, 0xEA);
+                RowErrorHover  = MediaColor.FromRgb(0xF5, 0xEC, 0xEB);
+                Hairline       = MediaColor.FromArgb(0x90, 0xC8, 0xCD, 0xD5);
+                GlassRimTop    = MediaColor.FromArgb(0xDE, 0xFF, 0xFF, 0xFF); // Specular light catch
+                GlassRimMid    = MediaColor.FromArgb(0x68, 0xCC, 0xD1, 0xDA);
+                GlassRimBottom = MediaColor.FromArgb(0x88, 0xB8, 0xC0, 0xCC);
+                SheenColor     = MediaColor.FromArgb(0x58, 0xFF, 0xFF, 0xFF); // Soft optical hover sheen
+                RippleColor    = MediaColor.FromArgb(0x2E, 0x3A, 0x49, 0x58); // Feathered liquid-wave crest
+                Ink            = MediaColor.FromRgb(0x13, 0x15, 0x18); // 17.20:1 on Surface
+                InkSecondary   = MediaColor.FromRgb(0x38, 0x3D, 0x45); // 10.28:1 on Surface
+                Muted          = MediaColor.FromRgb(0x53, 0x5A, 0x64); // 5.95:1 on RowActive
+                Subtle         = MediaColor.FromRgb(0x60, 0x67, 0x71); // 5.37:1 on Surface
+                Accent         = MediaColor.FromRgb(0x3A, 0x49, 0x58); // Cold anodized slate-pewter (8.69:1)
+                AccentHover    = MediaColor.FromRgb(0x28, 0x34, 0x40);
+                Amber          = MediaColor.FromRgb(0x8E, 0x52, 0x0A); // 5.88:1 on Surface
+                Crimson        = MediaColor.FromRgb(0xA8, 0x32, 0x2E); // 6.25:1 on Surface
+                ShadowColor    = MediaColor.FromRgb(0x0A, 0x0D, 0x12);
+                ShadowOpacity  = 0.14;
             }
             else
             {
-                Paper          = MediaColor.FromRgb(0x21, 0x20, 0x1E);
-                CardActive     = MediaColor.FromRgb(0x2B, 0x29, 0x26);
-                RowHover       = MediaColor.FromRgb(0x2F, 0x2D, 0x29);
-                RowError       = MediaColor.FromRgb(0x36, 0x23, 0x21);
-                RowErrorHover  = MediaColor.FromRgb(0x42, 0x29, 0x26);
-                Hairline       = MediaColor.FromRgb(0x37, 0x34, 0x2F);
-                HoverBorder    = MediaColor.FromRgb(0x49, 0x45, 0x3E);
-                ActiveBorder   = MediaColor.FromRgb(0x8E, 0x54, 0x3E);
-                ErrorBorder    = MediaColor.FromRgb(0x87, 0x41, 0x39);
-                Ink            = MediaColor.FromRgb(0xF0, 0xEC, 0xE4);
-                Muted          = MediaColor.FromRgb(0xAB, 0xA4, 0x98);
-                Subtle         = MediaColor.FromRgb(0x84, 0x7E, 0x73);
-                Terracotta     = MediaColor.FromRgb(0xD9, 0x77, 0x57);
-                TerracottaDark = MediaColor.FromRgb(0xE8, 0x96, 0x78);
-                TerracottaTint = MediaColor.FromRgb(0x44, 0x2B, 0x22);
-                Sage           = MediaColor.FromRgb(0x52, 0xB7, 0x88);
-                Amber          = MediaColor.FromRgb(0xE0, 0x9F, 0x3E);
-                Crimson        = MediaColor.FromRgb(0xE5, 0x6B, 0x60);
-                ShadowOpacity  = 0.44;
+                Surface        = MediaColor.FromRgb(0x16, 0x18, 0x1B); // Opaque cold obsidian fallback
+                SurfaceGlass   = MediaColor.FromArgb(0xBE, 0x16, 0x18, 0x1C); // ~75% Regular frosted glass tint
+                RowActive      = MediaColor.FromRgb(0x21, 0x24, 0x29);
+                RowActiveGlass = MediaColor.FromArgb(0x6A, 0x2D, 0x32, 0x3A); // ~42% subtle frosted inset
+                RowHover       = MediaColor.FromRgb(0x1E, 0x20, 0x25);
+                RowHoverGlass  = MediaColor.FromArgb(0x4C, 0x33, 0x39, 0x43);
+                RowActiveHover = MediaColor.FromRgb(0x28, 0x2C, 0x33);
+                RowErrorHover  = MediaColor.FromRgb(0x28, 0x1E, 0x1F);
+                Hairline       = MediaColor.FromArgb(0x80, 0x3A, 0x40, 0x4A);
+                GlassRimTop    = MediaColor.FromArgb(0x48, 0xFF, 0xFF, 0xFF); // Crisp Apple dark top bevel
+                GlassRimMid    = MediaColor.FromArgb(0x1E, 0x9C, 0xA6, 0xB8);
+                GlassRimBottom = MediaColor.FromArgb(0x32, 0x00, 0x00, 0x00);
+                SheenColor     = MediaColor.FromArgb(0x26, 0xE8, 0xEE, 0xF7); // Whisper cool glass pointer sheen
+                RippleColor    = MediaColor.FromArgb(0x36, 0xE2, 0xEC, 0xF7); // Feathered frost-glass wave crest
+                Ink            = MediaColor.FromRgb(0xEC, 0xEE, 0xF1); // 15.30:1 softened bone white
+                InkSecondary   = MediaColor.FromRgb(0xC8, 0xCC, 0xD3); // 11.04:1 on Surface
+                Muted          = MediaColor.FromRgb(0x9A, 0xA2, 0xAD); // 6.04:1 on RowActive
+                Subtle         = MediaColor.FromRgb(0x85, 0x8D, 0x98); // 5.30:1 on Surface
+                Accent         = MediaColor.FromRgb(0xB2, 0xC2, 0xD2); // Cool frost-pewter (9.78:1)
+                AccentHover    = MediaColor.FromRgb(0xCC, 0xD8, 0xE4);
+                Amber          = MediaColor.FromRgb(0xDC, 0xA3, 0x4B); // 7.95:1 on Surface
+                Crimson        = MediaColor.FromRgb(0xE5, 0x7A, 0x74); // 6.24:1 on Surface
+                ShadowColor    = MediaColor.FromRgb(0x00, 0x00, 0x00);
+                ShadowOpacity  = 0.52;
             }
+        }
+
+        public static System.Windows.Media.LinearGradientBrush BuildGlassRimBrush()
+        {
+            var g = new System.Windows.Media.LinearGradientBrush
+            {
+                StartPoint = new MediaPoint(0.0, 0.0),
+                EndPoint = new MediaPoint(1.0, 1.0)
+            };
+            g.GradientStops.Add(new GradientStop(GlassRimTop, 0.0));
+            g.GradientStops.Add(new GradientStop(GlassRimMid, 0.42));
+            g.GradientStops.Add(new GradientStop(GlassRimBottom, 1.0));
+            g.Freeze();
+            return g;
+        }
+
+        public static System.Windows.Media.RadialGradientBrush BuildRippleWaveBrush(MediaColor peakColor)
+        {
+            var g = new System.Windows.Media.RadialGradientBrush
+            {
+                RadiusX = 0.5,
+                RadiusY = 0.5,
+                Center = new MediaPoint(0.5, 0.5),
+                GradientOrigin = new MediaPoint(0.5, 0.5)
+            };
+            byte a = peakColor.A;
+            g.GradientStops.Add(new GradientStop(MediaColor.FromArgb((byte)(a * 0.18), peakColor.R, peakColor.G, peakColor.B), 0.0));
+            g.GradientStops.Add(new GradientStop(MediaColor.FromArgb((byte)(a * 0.14), peakColor.R, peakColor.G, peakColor.B), 0.58));
+            g.GradientStops.Add(new GradientStop(MediaColor.FromArgb(a, peakColor.R, peakColor.G, peakColor.B), 0.80));
+            g.GradientStops.Add(new GradientStop(MediaColor.FromArgb((byte)(a * 0.35), peakColor.R, peakColor.G, peakColor.B), 0.91));
+            g.GradientStops.Add(new GradientStop(MediaColor.FromArgb(0x00, peakColor.R, peakColor.G, peakColor.B), 1.0));
+            g.Freeze();
+            return g;
+        }
+
+        public static System.Windows.Media.LinearGradientBrush BuildTopHighlightBrush()
+        {
+            var g = new System.Windows.Media.LinearGradientBrush
+            {
+                StartPoint = new MediaPoint(0.0, 0.0),
+                EndPoint = new MediaPoint(1.0, 0.0)
+            };
+            byte peak = IsLight ? (byte)0xB0 : (byte)0x30;
+            g.GradientStops.Add(new GradientStop(MediaColor.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 0.0));
+            g.GradientStops.Add(new GradientStop(MediaColor.FromArgb(peak, 0xFF, 0xFF, 0xFF), 0.35));
+            g.GradientStops.Add(new GradientStop(MediaColor.FromArgb(peak, 0xFF, 0xFF, 0xFF), 0.65));
+            g.GradientStops.Add(new GradientStop(MediaColor.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1.0));
+            g.Freeze();
+            return g;
         }
 
         public static MediaSolidBrush Brush(MediaColor c)
@@ -216,72 +388,164 @@ namespace CBSwitchTray
         private readonly Grid _shellWrap;
         private readonly Border _shell;
         private readonly WpfRect _shellStroke;
+        private readonly WpfRect _topSpecular;
         private readonly DropShadowEffect _shellShadow;
         private readonly TranslateTransform _slide;
         private readonly ScaleTransform _scale;
-        private readonly StackPanel _rowsPanel;
-        private readonly TextBlock _totalLbl;
-        private readonly TextBlock _totalText;
+        private readonly bool _useNativeWin11Backdrop;
+        private bool _glassActive;
+        private readonly TextBlock _brandText;
+        private readonly TextBlock _headerMeta;
+        private readonly TextBlock _totalTextBlock;
+        private readonly Run _totalIntRun;
+        private readonly Run _totalFracRun;
+        private readonly Run _totalUnitRun;
         private readonly WpfRect _topDivider;
+        private readonly WpfRect _shimmerBar;
+        private readonly TranslateTransform _shimmerShift;
+        private readonly StackPanel _rowsPanel;
         private readonly WpfRect _bottomDivider;
         private readonly TextBlock _footerStatus;
         private readonly Button _refreshBtn;
         private readonly Button _cliBtn;
         private readonly RotateTransform _refreshSpin;
-        private readonly WpfRect _shimmerBar;
-        private readonly TranslateTransform _shimmerShift;
         private readonly TextBlock _refreshLabel;
+
         private readonly Action _onRefresh;
         private readonly Action _onOpenCli;
+        private readonly Action _onOpenSettings;
+        private readonly Action _onManage;
         private readonly Action<ProfileRow> _onRename;
         private readonly Action<ProfileRow> _onSelectProfile;
+        private readonly Action _onToggleAutostart;
+        private readonly Func<bool> _isAutostartEnabled;
+        private readonly Action _onExit;
         private readonly Action _onHidden;
         private readonly DispatcherTimer _flashTimer;
         private readonly DispatcherTimer _hideTimer;
 
+        private readonly List<Border> _rowBorders = new List<Border>();
+        private readonly List<ProfileRow> _rowProfiles = new List<ProfileRow>();
+        private int _focusIndex = -1;
         private string _baseFooterText = "等待更新";
         private double _displayedTotal = 0;
         private bool _hasDisplayedTotal = false;
         private bool _isClosingAnim = false;
         private bool _isRefreshing = false;
+        private bool _useTwoDecimals = false;
         public int LastHideTick { get; private set; }
 
-        public TrayPopupWindow(string iconPath, Action onRefresh, Action onOpenCli, Action<ProfileRow> onSelectProfile, Action<ProfileRow> onRename, Action onHidden)
+        // Two faces and the exposed folds of buddy-ribbon-v1, in the original 256-unit grid.
+        private static Viewbox BuildRibbonMark()
+        {
+            var canvas = new Canvas { Width = 256, Height = 256 };
+            var top = new System.Windows.Media.LinearGradientBrush(
+                MediaColor.FromRgb(0x33, 0xCD, 0xEB), MediaColor.FromRgb(0x00, 0x68, 0xFA),
+                new MediaPoint(0.25, 0.08), new MediaPoint(0.58, 0.82));
+            var bottom = new System.Windows.Media.LinearGradientBrush(
+                MediaColor.FromRgb(0x1C, 0x3D, 0xEF), MediaColor.FromRgb(0x70, 0x5C, 0xFD),
+                new MediaPoint(0.42, 0.27), new MediaPoint(0.65, 1.0));
+            canvas.Children.Add(new System.Windows.Shapes.Path {
+                Fill = Palette.Brush(MediaColor.FromRgb(0x0A, 0x41, 0xC0)),
+                Data = Geometry.Parse("M12,122 L79,136 53,162 33,155 Q10,148 12,122 Z")
+            });
+            canvas.Children.Add(new System.Windows.Shapes.Path {
+                Fill = Palette.Brush(MediaColor.FromRgb(0x59, 0x4D, 0xDE)),
+                Data = Geometry.Parse("M244,134 L177,120 203,94 223,101 Q246,108 244,134 Z")
+            });
+            canvas.Children.Add(new System.Windows.Shapes.Path {
+                Fill = top,
+                Data = Geometry.Parse("M12,125 Q12,110 24,98 L98,24 Q111,11 133,17 L216,42 Q240,50 224,72 L192,104 138,87 Q131,85 125,91 L80,136 C57,157 12,151 12,125 Z")
+            });
+            canvas.Children.Add(new System.Windows.Shapes.Path {
+                Fill = bottom,
+                Data = Geometry.Parse("M244,131 Q244,146 232,158 L158,232 Q145,245 123,239 L40,214 Q16,206 32,184 L64,152 118,169 Q125,171 131,165 L176,120 C199,99 244,105 244,131 Z")
+            });
+            return new Viewbox { Child = canvas, Stretch = Stretch.Uniform, IsHitTestVisible = false };
+        }
+
+        public TrayPopupWindow(
+            string iconPath,
+            Action onRefresh,
+            Action onOpenCli,
+            Action<ProfileRow> onSelectProfile,
+            Action<ProfileRow> onRename,
+            Action onHidden)
+            : this(onOpenCli, onRefresh, onOpenCli, null, onSelectProfile, onRename, null, null, null, onHidden)
+        {
+        }
+
+        public TrayPopupWindow(
+            Action onManage,
+            Action onRefresh,
+            Action onOpenCli,
+            Action onOpenSettings,
+            Action<ProfileRow> onSelectProfile,
+            Action<ProfileRow> onRename,
+            Action onToggleAutostart,
+            Func<bool> isAutostartEnabled,
+            Action onExit,
+            Action onHidden)
         {
             _onRefresh = onRefresh;
             _onOpenCli = onOpenCli;
-            _onRename = onRename;
+            _onOpenSettings = onOpenSettings;
+            _onManage = onManage;
             _onSelectProfile = onSelectProfile;
+            _onRename = onRename;
+            _onToggleAutostart = onToggleAutostart;
+            _isAutostartEnabled = isAutostartEnabled;
+            _onExit = onExit;
             _onHidden = onHidden;
             LastHideTick = Environment.TickCount - 10000;
 
+            _useNativeWin11Backdrop = GlassNative.IsWin11OrLater();
+            _glassActive = _useNativeWin11Backdrop && GlassNative.CanUseGlass();
+
             Title = "CB Switch";
-            Width = 320;
+            Width = _useNativeWin11Backdrop ? 276 : 308; // Native DWM supplies shadow on Win11
             SizeToContent = SizeToContent.Height;
             WindowStyle = WindowStyle.None;
-            AllowsTransparency = true;
-            Background = System.Windows.Media.Brushes.Transparent;
+            if (_useNativeWin11Backdrop)
+            {
+                // Real Win11 Acrylic transient popover: non-layered window + extended glass frame
+                AllowsTransparency = false;
+                Background = System.Windows.Media.Brushes.Transparent;
+                WindowChrome.SetWindowChrome(this, new WindowChrome
+                {
+                    GlassFrameThickness = new Thickness(-1),
+                    CaptionHeight = 0,
+                    CornerRadius = new CornerRadius(0),
+                    ResizeBorderThickness = new Thickness(0),
+                    UseAeroCaptionButtons = false
+                });
+            }
+            else
+            {
+                AllowsTransparency = true;
+                Background = System.Windows.Media.Brushes.Transparent;
+            }
             ShowInTaskbar = false;
             Topmost = true;
             ResizeMode = ResizeMode.NoResize;
             UseLayoutRounding = true;
             SnapsToDevicePixels = true;
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
+            TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
 
-            _slide = new TranslateTransform(0, 10);
-            _scale = new ScaleTransform(0.975, 0.975);
+            _slide = new TranslateTransform(0, 8);
+            _scale = new ScaleTransform(0.98, 0.98);
             var tg = new TransformGroup();
             tg.Children.Add(_scale);
             tg.Children.Add(_slide);
 
-            var outer = new Grid { Margin = new Thickness(18) };
+            var outer = new Grid { Margin = _useNativeWin11Backdrop ? new Thickness(0) : new Thickness(16) };
 
-            double dpiScale = GetSystemDpiScale();
-            double shellStrokeDip = ExactStrokeDip(dpiScale);
+            double strokeDip = ExactStrokeDip(GetSystemDpiScale());
 
-            _shellShadow = new DropShadowEffect
+            _shellShadow = _useNativeWin11Backdrop ? null : new DropShadowEffect
             {
-                Color = MediaColor.FromRgb(0x10, 0x0F, 0x0E),
+                Color = Palette.ShadowColor,
                 BlurRadius = 22,
                 ShadowDepth = 6,
                 Direction = 270,
@@ -289,7 +553,7 @@ namespace CBSwitchTray
                 RenderingBias = RenderingBias.Performance
             };
 
-            // 背景与描边分离：绕开 WPF Border.OnRender 在 125%/150%/200% DPI 下左右边粗细不一致的舍入 bug
+            // Separate fill and stroke to keep 1 physical pixel border even at 125%/150%/200% DPI.
             _shellWrap = new Grid
             {
                 RenderTransform = tg,
@@ -300,11 +564,14 @@ namespace CBSwitchTray
                 SnapsToDevicePixels = true
             };
 
+            double shellRadius = _useNativeWin11Backdrop ? 8 : 14; // Matches Win11 DWM rounded corner tightly
+
+            // Outer radius 14 DIP (or 8 DIP matching DWM on Win11); rows inset 6 DIP -> concentric row radius 8 DIP.
             _shell = new Border
             {
-                Background = Palette.Brush(Palette.Paper),
+                Background = Palette.Brush(_glassActive ? Palette.SurfaceGlass : Palette.Surface),
                 BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(15),
+                CornerRadius = new CornerRadius(shellRadius),
                 Padding = new Thickness(16, 14, 16, 12),
                 UseLayoutRounding = true,
                 SnapsToDevicePixels = true
@@ -312,154 +579,161 @@ namespace CBSwitchTray
 
             _shellStroke = new WpfRect
             {
-                RadiusX = 15,
-                RadiusY = 15,
-                Stroke = Palette.Brush(Palette.Hairline),
-                StrokeThickness = shellStrokeDip,
+                RadiusX = shellRadius,
+                RadiusY = shellRadius,
+                Stroke = _glassActive ? (System.Windows.Media.Brush)Palette.BuildGlassRimBrush() : Palette.Brush(Palette.Hairline),
+                StrokeThickness = strokeDip,
                 Fill = System.Windows.Media.Brushes.Transparent,
                 IsHitTestVisible = false,
                 SnapsToDevicePixels = true
             };
 
+            // Delicate top specular refraction line inside the glass shell.
+            _topSpecular = new WpfRect
+            {
+                Height = strokeDip,
+                Margin = new Thickness(shellRadius + 4, strokeDip, shellRadius + 4, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                Fill = Palette.BuildTopHighlightBrush(),
+                Opacity = _glassActive ? 1.0 : 0.0,
+                IsHitTestVisible = false,
+                SnapsToDevicePixels = true
+            };
+
+            SourceInitialized += (s, e) =>
+            {
+                if (_useNativeWin11Backdrop)
+                {
+                    UpdateBackdrop();
+                    ApplyGlassBrushes();
+                }
+            };
+
             var rootStack = new StackPanel();
 
-            // Header：左 CB Switch 图标（带微倾斜悬停与点击刷新动效），右 合计 + Newsreader 数字
-            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10), LastChildFill = false };
-            var iconScale = new ScaleTransform(1.0, 1.0);
-            var iconRotate = new RotateTransform(0);
-            var iconTg = new TransformGroup();
-            iconTg.Children.Add(iconScale);
-            iconTg.Children.Add(iconRotate);
+            // Header (Apple restraint): compact brand mark + title | quiet signed summary
+            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12), LastChildFill = false };
 
-            var iconBorder = new Border
+            var brandWrap = new StackPanel
             {
-                Width = 22,
-                Height = 22,
+                Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center,
-                Cursor = System.Windows.Input.Cursors.Hand,
-                RenderTransformOrigin = new MediaPoint(0.5, 0.5),
-                RenderTransform = iconTg,
-                ToolTip = "CB Switch（点击刷新）"
+                Cursor = Cursors.Hand,
+                ToolTip = "点击刷新余额 (F5)"
             };
-            if (File.Exists(iconPath))
-            {
-                try
-                {
-                    byte[] bytes = File.ReadAllBytes(iconPath);
-                    using (var ms = new MemoryStream(bytes))
-                    {
-                        var bmp = new BitmapImage();
-                        bmp.BeginInit();
-                        bmp.StreamSource = ms;
-                        bmp.DecodePixelWidth = 64;
-                        bmp.CacheOption = BitmapCacheOption.OnLoad;
-                        bmp.EndInit();
-                        bmp.Freeze();
-                        var img = new System.Windows.Controls.Image { Source = bmp, Stretch = Stretch.Uniform };
-                        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-                        iconBorder.Child = img;
-                    }
-                }
-                catch { }
-            }
-            iconBorder.MouseEnter += (s, e) =>
-            {
-                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                iconScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.10, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
-                iconScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.10, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
-                iconRotate.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(-8, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
-            };
-            iconBorder.MouseLeave += (s, e) =>
-            {
-                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                iconScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
-                iconScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
-                iconRotate.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
-            };
-            iconBorder.MouseLeftButtonUp += (s, e) =>
-            {
-                if (!_isRefreshing) _onRefresh();
-            };
-            DockPanel.SetDock(iconBorder, Dock.Left);
-            header.Children.Add(iconBorder);
+            brandWrap.MouseLeftButtonUp += (s, e) => { if (!_isRefreshing && _onRefresh != null) _onRefresh(); };
 
-            var totalStack = new StackPanel
+            var iconBox = new Border
             {
-                Orientation = System.Windows.Controls.Orientation.Horizontal,
+                Width = 20,
+                Height = 20,
+                Opacity = 1.0,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 7.5, 0)
+            };
+            iconBox.Child = BuildRibbonMark();
+            _brandText = new TextBlock
+            {
+                Text = "CB Switch",
+                FontFamily = Palette.SerifFont,
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                Foreground = Palette.Brush(Palette.Ink),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            _totalLbl = new TextBlock
+            brandWrap.Children.Add(iconBox);
+            brandWrap.Children.Add(_brandText);
+            DockPanel.SetDock(brandWrap, Dock.Left);
+            header.Children.Add(brandWrap);
+
+            _headerMeta = new TextBlock
             {
-                Text = "合计",
+                Text = "",
                 FontFamily = Palette.SansFont,
-                FontSize = 11,
+                FontSize = 10.5,
                 Foreground = Palette.Brush(Palette.Subtle),
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Margin = new Thickness(0, 0, 6, 2)
+                VerticalAlignment = VerticalAlignment.Center
             };
-            _totalText = new TextBlock
-            {
-                Text = "—",
-                FontFamily = Palette.SerifFont,
-                FontSize = 18.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Palette.Brush(Palette.Ink),
-                VerticalAlignment = VerticalAlignment.Bottom
-            };
-            System.Windows.Documents.Typography.SetNumeralAlignment(_totalText, FontNumeralAlignment.Tabular);
-            totalStack.Children.Add(_totalLbl);
-            totalStack.Children.Add(_totalText);
-            DockPanel.SetDock(totalStack, Dock.Right);
-            header.Children.Add(totalStack);
+            DockPanel.SetDock(_headerMeta, Dock.Right);
+            header.Children.Add(_headerMeta);
             rootStack.Children.Add(header);
 
-            // 分割线 + 刷新 shimmer 微光条
-            var dividerGrid = new Grid { Height = 2, Margin = new Thickness(0, 0, 0, 10), ClipToBounds = true };
-            _topDivider = new WpfRect { Height = 1, VerticalAlignment = VerticalAlignment.Center, Fill = Palette.Brush(Palette.Hairline) };
-            dividerGrid.Children.Add(_topDivider);
-            _shimmerShift = new TranslateTransform(-260, 0);
-            var shimmerGrad = new System.Windows.Media.LinearGradientBrush
+            // Hero total: restrained Claude editorial scale (25 DIP Medium integer, unified gentle 25 DIP decimals)
+            // Single TextBlock with Runs guarantees exact typographic baseline alignment.
+            var hero = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            _totalIntRun = new Run("—")
             {
-                StartPoint = new MediaPoint(0, 0),
-                EndPoint = new MediaPoint(1, 0)
+                FontFamily = Palette.DisplayFont,
+                FontSize = 25,
+                FontWeight = FontWeights.Medium,
+                Foreground = Palette.Brush(Palette.Ink)
             };
-            shimmerGrad.GradientStops.Add(new GradientStop(MediaColor.FromArgb(0, 0xD9, 0x77, 0x57), 0.0));
-            shimmerGrad.GradientStops.Add(new GradientStop(MediaColor.FromArgb(220, 0xD9, 0x77, 0x57), 0.5));
-            shimmerGrad.GradientStops.Add(new GradientStop(MediaColor.FromArgb(0, 0xD9, 0x77, 0x57), 1.0));
-            shimmerGrad.Freeze();
+            _totalFracRun = new Run("")
+            {
+                FontFamily = Palette.DisplayFont,
+                FontSize = 25,
+                FontWeight = FontWeights.Normal,
+                Foreground = Palette.Brush(Palette.InkSecondary)
+            };
+            _totalUnitRun = new Run("  积分")
+            {
+                FontFamily = Palette.SansFont,
+                FontSize = 10.5,
+                FontWeight = FontWeights.Normal,
+                Foreground = Palette.Brush(Palette.Subtle)
+            };
+            _totalTextBlock = new TextBlock
+            {
+                VerticalAlignment = VerticalAlignment.Bottom,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            _totalTextBlock.Inlines.Add(_totalIntRun);
+            _totalTextBlock.Inlines.Add(_totalFracRun);
+            _totalTextBlock.Inlines.Add(_totalUnitRun);
+            Typography.SetNumeralAlignment(_totalTextBlock, FontNumeralAlignment.Tabular);
+            hero.Children.Add(_totalTextBlock);
+            rootStack.Children.Add(hero);
+
+            // Divider 1: hairline + optional indeterminate sweep during refresh only
+            var dividerGrid = new Grid { Height = 2, Margin = new Thickness(0, 0, 0, 8), ClipToBounds = true };
+            _topDivider = new WpfRect { Height = strokeDip, VerticalAlignment = VerticalAlignment.Center, Fill = Palette.Brush(Palette.Hairline) };
+            dividerGrid.Children.Add(_topDivider);
+
+            _shimmerShift = new TranslateTransform(-120, 0);
             _shimmerBar = new WpfRect
             {
-                Width = 110,
-                Height = 2,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
-                Fill = shimmerGrad,
+                Width = 96,
+                Height = 1.5,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Fill = Palette.Brush(Palette.Accent),
                 Opacity = 0,
                 RenderTransform = _shimmerShift
             };
             dividerGrid.Children.Add(_shimmerBar);
             rootStack.Children.Add(dividerGrid);
 
-            // 账号行列表
-            _rowsPanel = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+            // Flat account rows (no nested cards, no pills, no bars)
+            _rowsPanel = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
             rootStack.Children.Add(_rowsPanel);
 
-            // 底部分割线
-            _bottomDivider = new WpfRect { Height = 1, Fill = Palette.Brush(Palette.Hairline), Margin = new Thickness(0, 0, 0, 8) };
+            // Divider 2
+            _bottomDivider = new WpfRect { Height = strokeDip, Fill = Palette.Brush(Palette.Hairline), Margin = new Thickness(0, 0, 0, 8) };
             rootStack.Children.Add(_bottomDivider);
 
-            // Footer：左更新时间/状态闪提示，右 刷新 + 终端
+            // Quiet compact footer: timestamp / transient status on left, Refresh & Terminal on right
             var footer = new DockPanel { LastChildFill = true };
-            var acts = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var acts = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
             _refreshSpin = new RotateTransform(0);
             var refreshIcon = new TextBlock
             {
                 Text = "↻",
                 FontFamily = Palette.SansFont,
-                FontSize = 12,
+                FontSize = 11.5,
                 RenderTransform = _refreshSpin,
                 RenderTransformOrigin = new MediaPoint(0.5, 0.5),
-                Margin = new Thickness(0, -1, 4, 0),
+                Margin = new Thickness(0, -1, 3.5, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             _refreshLabel = new TextBlock
@@ -469,11 +743,11 @@ namespace CBSwitchTray
                 FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            var refreshContent = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+            var refreshContent = new StackPanel { Orientation = Orientation.Horizontal };
             refreshContent.Children.Add(refreshIcon);
             refreshContent.Children.Add(_refreshLabel);
             _refreshBtn = MakeFooterButton(refreshContent);
-            _refreshBtn.Click += (s, e) => { if (!_isRefreshing) _onRefresh(); };
+            _refreshBtn.Click += (s, e) => { if (!_isRefreshing && _onRefresh != null) _onRefresh(); };
 
             _cliBtn = MakeFooterButton(new TextBlock
             {
@@ -482,8 +756,8 @@ namespace CBSwitchTray
                 FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center
             });
-            _cliBtn.Margin = new Thickness(2, 0, 0, 0);
-            _cliBtn.Click += (s, e) => { HideAnimated(); _onOpenCli(); };
+            _cliBtn.Margin = new Thickness(2, 0, -6, 0);
+            _cliBtn.Click += (s, e) => { HideAnimated(); if (_onOpenCli != null) _onOpenCli(); };
 
             acts.Children.Add(_refreshBtn);
             acts.Children.Add(_cliBtn);
@@ -505,6 +779,7 @@ namespace CBSwitchTray
 
             _shell.Child = rootStack;
             _shellWrap.Children.Add(_shell);
+            _shellWrap.Children.Add(_topSpecular);
             _shellWrap.Children.Add(_shellStroke);
             outer.Children.Add(_shellWrap);
             Content = outer;
@@ -517,13 +792,12 @@ namespace CBSwitchTray
                 _footerStatus.Text = _baseFooterText;
             };
 
-            _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(145) };
+            _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
             _hideTimer.Tick += (s, e) =>
             {
                 _hideTimer.Stop();
                 _isClosingAnim = false;
                 Hide();
-                // 隐藏后清空行元素，立即停掉呼吸点等常驻动画时钟，零后台 CPU 消耗
                 _rowsPanel.Children.Clear();
                 if (_onHidden != null) _onHidden();
             };
@@ -543,7 +817,40 @@ namespace CBSwitchTray
                     LastHideTick = Environment.TickCount;
                     HideAnimated();
                 }
+                else if ((e.Key == Key.F5 || (e.Key == Key.R && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)) &&
+                         !_isRefreshing && _onRefresh != null)
+                {
+                    e.Handled = true;
+                    _onRefresh();
+                }
+                else if (e.Key == Key.Down && _rowBorders.Count > 0)
+                {
+                    e.Handled = true;
+                    SetKeyboardFocus(_focusIndex < 0 ? 0 : (_focusIndex + 1) % _rowBorders.Count);
+                }
+                else if (e.Key == Key.Up && _rowBorders.Count > 0)
+                {
+                    e.Handled = true;
+                    SetKeyboardFocus(_focusIndex < 0 ? _rowBorders.Count - 1 : (_focusIndex - 1 + _rowBorders.Count) % _rowBorders.Count);
+                }
+                else if (e.Key == Key.Enter && _focusIndex >= 0 && _focusIndex < _rowProfiles.Count && _onSelectProfile != null)
+                {
+                    e.Handled = true;
+                    _onSelectProfile(_rowProfiles[_focusIndex]);
+                }
             };
+        }
+
+        private void SetKeyboardFocus(int index)
+        {
+            _focusIndex = index;
+            double strokeDip = ExactStrokeDip(GetCurrentDpiScale());
+            for (int i = 0; i < _rowBorders.Count; i++)
+            {
+                bool focused = (i == _focusIndex);
+                _rowBorders[i].BorderBrush = focused ? Palette.Brush(Palette.Accent) : System.Windows.Media.Brushes.Transparent;
+                _rowBorders[i].BorderThickness = focused ? new Thickness(strokeDip) : new Thickness(0);
+            }
         }
 
         private ControlTemplate BuildFooterButtonTemplate()
@@ -554,13 +861,13 @@ namespace CBSwitchTray
             bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
             bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Button.PaddingProperty));
             var cp = new FrameworkElementFactory(typeof(ContentPresenter));
-            cp.SetValue(HorizontalAlignmentProperty, System.Windows.HorizontalAlignment.Center);
+            cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
             cp.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
             bd.AppendChild(cp);
             tpl.VisualTree = bd;
 
             var hoverTrigger = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, Palette.Brush(Palette.RowHover), "bd"));
+            hoverTrigger.Setters.Add(new Setter(Border.BackgroundProperty, Palette.Brush(_glassActive ? Palette.RowHoverGlass : Palette.RowHover), "bd"));
             hoverTrigger.Setters.Add(new Setter(Control.ForegroundProperty, Palette.Brush(Palette.Ink)));
             tpl.Triggers.Add(hoverTrigger);
             return tpl;
@@ -568,18 +875,123 @@ namespace CBSwitchTray
 
         private Button MakeFooterButton(object content)
         {
-            var btn = new Button
+            return new Button
             {
                 Content = content,
                 Background = System.Windows.Media.Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 Foreground = Palette.Brush(Palette.Muted),
-                Padding = new Thickness(7, 4, 7, 4),
-                Cursor = System.Windows.Input.Cursors.Hand,
+                Padding = new Thickness(6, 3, 6, 3),
+                Cursor = Cursors.Hand,
                 Focusable = false,
                 Template = BuildFooterButtonTemplate()
             };
-            return btn;
+        }
+
+        private ContextMenu BuildRowContextMenu(ProfileRow r)
+        {
+            var menuTpl = new ControlTemplate(typeof(ContextMenu));
+            var menuBd = new FrameworkElementFactory(typeof(Border));
+            menuBd.SetValue(Border.BackgroundProperty, Palette.Brush(Palette.Surface));
+            menuBd.SetValue(Border.BorderBrushProperty, Palette.Brush(Palette.Hairline));
+            menuBd.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+            menuBd.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            menuBd.SetValue(Border.PaddingProperty, new Thickness(4));
+            var menuStack = new FrameworkElementFactory(typeof(StackPanel));
+            menuStack.SetValue(Panel.IsItemsHostProperty, true);
+            menuBd.AppendChild(menuStack);
+            menuTpl.VisualTree = menuBd;
+
+            var menu = new ContextMenu
+            {
+                Template = menuTpl,
+                FontFamily = Palette.SansFont,
+                FontSize = 11.5,
+                HasDropShadow = true
+            };
+
+            if (!r.active)
+            {
+                menu.Items.Add(MakeMenuItem("切换到 " + r.name, false, () => { if (_onSelectProfile != null) _onSelectProfile(r); }));
+            }
+            menu.Items.Add(MakeMenuItem("在终端改名", false, () => { HideAnimated(); if (_onRename != null) _onRename(r); }));
+            menu.Items.Add(MakeMenuSeparator());
+            menu.Items.Add(MakeMenuItem("刷新余额", false, () => { if (!_isRefreshing && _onRefresh != null) _onRefresh(); }));
+            menu.Items.Add(MakeMenuItem("账号管理", false, () => { HideAnimated(); if (_onManage != null) _onManage(); }));
+            if (_onOpenSettings != null)
+            {
+                menu.Items.Add(MakeMenuItem("终端设置", false, () => { HideAnimated(); _onOpenSettings(); }));
+            }
+            if (_onToggleAutostart != null && _isAutostartEnabled != null)
+            {
+                menu.Items.Add(MakeMenuItem("开机自启", _isAutostartEnabled(), () => _onToggleAutostart()));
+            }
+            if (_onExit != null)
+            {
+                menu.Items.Add(MakeMenuSeparator());
+                menu.Items.Add(MakeMenuItem("退出", false, _onExit));
+            }
+            return menu;
+        }
+
+        private static Separator MakeMenuSeparator()
+        {
+            var sepTpl = new ControlTemplate(typeof(Separator));
+            var line = new FrameworkElementFactory(typeof(WpfRect));
+            line.SetValue(FrameworkElement.HeightProperty, 1.0);
+            line.SetValue(FrameworkElement.MarginProperty, new Thickness(6, 4, 6, 4));
+            line.SetValue(Shape.FillProperty, Palette.Brush(Palette.Hairline));
+            sepTpl.VisualTree = line;
+            return new Separator { Template = sepTpl };
+        }
+
+        private static MenuItem MakeMenuItem(string header, bool isChecked, Action action)
+        {
+            var tpl = new ControlTemplate(typeof(MenuItem));
+            var bd = new FrameworkElementFactory(typeof(Border), "bd");
+            bd.SetValue(Border.BackgroundProperty, System.Windows.Media.Brushes.Transparent);
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+            bd.SetValue(Border.PaddingProperty, new Thickness(8, 5, 16, 5));
+            var grid = new FrameworkElementFactory(typeof(Grid));
+            var checkCol = new FrameworkElementFactory(typeof(ColumnDefinition));
+            checkCol.SetValue(ColumnDefinition.WidthProperty, new GridLength(16));
+            var textCol = new FrameworkElementFactory(typeof(ColumnDefinition));
+            textCol.SetValue(ColumnDefinition.WidthProperty, new GridLength(1, GridUnitType.Star));
+            grid.AppendChild(checkCol);
+            grid.AppendChild(textCol);
+
+            var check = new FrameworkElementFactory(typeof(TextBlock));
+            check.SetValue(TextBlock.TextProperty, isChecked ? "✓" : "");
+            check.SetValue(TextBlock.ForegroundProperty, Palette.Brush(Palette.Accent));
+            check.SetValue(TextBlock.FontSizeProperty, 11.0);
+            check.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            check.SetValue(Grid.ColumnProperty, 0);
+            grid.AppendChild(check);
+
+            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(ContentPresenter.ContentSourceProperty, "Header");
+            cp.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            cp.SetValue(Grid.ColumnProperty, 1);
+            grid.AppendChild(cp);
+
+            bd.AppendChild(grid);
+            tpl.VisualTree = bd;
+
+            var hover = new Trigger { Property = MenuItem.IsHighlightedProperty, Value = true };
+            hover.Setters.Add(new Setter(Border.BackgroundProperty, Palette.Brush(Palette.RowHover), "bd"));
+            tpl.Triggers.Add(hover);
+
+            var item = new MenuItem
+            {
+                Header = header,
+                Foreground = Palette.Brush(Palette.Ink),
+                FontFamily = Palette.SansFont,
+                FontSize = 11.5,
+                Cursor = Cursors.Hand,
+                Template = tpl
+            };
+            item.Click += (s, e) => action();
+            return item;
         }
 
         private double GetCurrentDpiScale()
@@ -608,21 +1020,47 @@ namespace CBSwitchTray
         private static double ExactStrokeDip(double dpiScale)
         {
             if (dpiScale <= 0) return 1.0;
-            // 取最接近 1 DIP 的整数物理像素（100%/125% -> 1px，150%/200% -> 2px），保证四边绝对等宽
             double px = Math.Max(1.0, Math.Round(1.0 * dpiScale));
             return px / dpiScale;
         }
 
+        private void ApplyGlassBrushes()
+        {
+            double strokeDip = ExactStrokeDip(GetCurrentDpiScale());
+            _shell.Background = Palette.Brush(_glassActive ? Palette.SurfaceGlass : Palette.Surface);
+            _shellStroke.Stroke = _glassActive ? (System.Windows.Media.Brush)Palette.BuildGlassRimBrush() : Palette.Brush(Palette.Hairline);
+            _shellStroke.StrokeThickness = strokeDip;
+            _topSpecular.Fill = Palette.BuildTopHighlightBrush();
+            _topSpecular.Opacity = _glassActive ? 1.0 : 0.0;
+            _topSpecular.Height = strokeDip;
+        }
+
+        private void UpdateBackdrop()
+        {
+            bool enabled = _useNativeWin11Backdrop && GlassNative.CanUseGlass();
+            _glassActive = _useNativeWin11Backdrop && GlassNative.ApplyWin11Acrylic(this, Palette.IsLight, enabled) && enabled;
+        }
+
         public void ApplyCurrentTheme(StatusPayload currentData)
         {
-            _shell.Background = Palette.Brush(Palette.Paper);
-            _shellStroke.Stroke = Palette.Brush(Palette.Hairline);
-            _shellStroke.StrokeThickness = ExactStrokeDip(GetCurrentDpiScale());
-            _shellShadow.Opacity = Palette.ShadowOpacity;
-            _totalLbl.Foreground = Palette.Brush(Palette.Subtle);
-            _totalText.Foreground = Palette.Brush(Palette.Ink);
+            double strokeDip = ExactStrokeDip(GetCurrentDpiScale());
+            UpdateBackdrop();
+            ApplyGlassBrushes();
+            if (_shellShadow != null)
+            {
+                _shellShadow.Color = Palette.ShadowColor;
+                _shellShadow.Opacity = Palette.ShadowOpacity;
+            }
+            _brandText.Foreground = Palette.Brush(Palette.Ink);
+            _headerMeta.Foreground = Palette.Brush(Palette.Subtle);
+            _totalIntRun.Foreground = Palette.Brush(Palette.Ink);
+            _totalFracRun.Foreground = Palette.Brush(Palette.InkSecondary);
+            _totalUnitRun.Foreground = Palette.Brush(Palette.Subtle);
             _topDivider.Fill = Palette.Brush(Palette.Hairline);
+            _topDivider.Height = strokeDip;
+            _shimmerBar.Fill = Palette.Brush(Palette.Accent);
             _bottomDivider.Fill = Palette.Brush(Palette.Hairline);
+            _bottomDivider.Height = strokeDip;
             _footerStatus.Foreground = Palette.Brush(Palette.Subtle);
             _refreshBtn.Foreground = Palette.Brush(Palette.Muted);
             _refreshBtn.Template = BuildFooterButtonTemplate();
@@ -645,8 +1083,8 @@ namespace CBSwitchTray
                 };
                 _refreshSpin.BeginAnimation(RotateTransform.AngleProperty, spin);
 
-                _shimmerBar.BeginAnimation(OpacityProperty, new DoubleAnimation(0.95, TimeSpan.FromMilliseconds(160)));
-                var slide = new DoubleAnimation(-120, 290, TimeSpan.FromMilliseconds(850))
+                _shimmerBar.BeginAnimation(OpacityProperty, new DoubleAnimation(0.9, TimeSpan.FromMilliseconds(160)));
+                var slide = new DoubleAnimation(-100, 260, TimeSpan.FromMilliseconds(880))
                 {
                     RepeatBehavior = RepeatBehavior.Forever,
                     EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
@@ -658,14 +1096,14 @@ namespace CBSwitchTray
                 _refreshSpin.BeginAnimation(RotateTransform.AngleProperty, null);
                 _refreshSpin.Angle = 0;
                 _shimmerShift.BeginAnimation(TranslateTransform.XProperty, null);
-                _shimmerBar.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)));
+                _shimmerBar.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(200)));
             }
         }
 
         public void FlashFooter(string text, bool isAlert)
         {
             _flashTimer.Stop();
-            _footerStatus.Foreground = Palette.Brush(isAlert ? Palette.TerracottaDark : Palette.Sage);
+            _footerStatus.Foreground = Palette.Brush(isAlert ? Palette.Crimson : Palette.Accent);
             _footerStatus.Text = text;
             _flashTimer.Start();
         }
@@ -674,15 +1112,17 @@ namespace CBSwitchTray
         {
             if (data == null || !data.ok)
             {
-                _totalText.Text = "—";
+                _headerMeta.Text = "";
+                SetTotalDisplay(null, false);
+                _totalUnitRun.Text = "";
                 _rowsPanel.Children.Clear();
                 _rowsPanel.Children.Add(new TextBlock
                 {
                     Text = data != null && !string.IsNullOrEmpty(data.error) ? data.error : "读取状态失败",
                     FontFamily = Palette.SansFont,
-                    FontSize = 12,
+                    FontSize = 11.5,
                     Foreground = Palette.Brush(Palette.Crimson),
-                    Margin = new Thickness(4, 6, 4, 6)
+                    Margin = new Thickness(0, 6, 0, 6)
                 });
                 return;
             }
@@ -702,82 +1142,184 @@ namespace CBSwitchTray
                 _footerStatus.Text = _baseFooterText;
             }
 
-            _totalLbl.Text = data.total.HasValue && data.profiles != null && data.counted < data.profiles.Length
-                ? "合计 " + data.counted + "/" + data.profiles.Length : "合计";
+            var list = data.profiles ?? new ProfileRow[0];
+            _useTwoDecimals = false;
+            if (data.total.HasValue && Math.Abs(data.total.Value - Math.Round(data.total.Value)) >= 0.005)
+            {
+                _useTwoDecimals = true;
+            }
+            else
+            {
+                for (int i = 0; i < list.Length; i++)
+                {
+                    if (list[i].balanceOk && list[i].balance.HasValue &&
+                        Math.Abs(list[i].balance.Value - Math.Round(list[i].balance.Value)) >= 0.005)
+                    {
+                        _useTwoDecimals = true;
+                        break;
+                    }
+                }
+            }
+
+            if (data.signinMode != "off" && data.linked > 0)
+            {
+                _headerMeta.Text = "已签 " + data.signed + "/" + data.linked;
+            }
+            else if (list.Length > 0)
+            {
+                _headerMeta.Text = list.Length + " 个账号";
+            }
+            else
+            {
+                _headerMeta.Text = "";
+            }
+
+            bool isPartial = data.total.HasValue && list.Length > 0 && data.counted > 0 && data.counted < list.Length;
+            _totalUnitRun.Text = data.total.HasValue
+                ? (isPartial ? "  积分 · " + data.counted + "/" + list.Length : "  积分")
+                : "";
+
             if (data.total.HasValue)
             {
                 double target = data.total.Value;
                 if (animateNumbers && _hasDisplayedTotal && Math.Abs(target - _displayedTotal) > 0.001)
                 {
-                    AnimateNumber(_totalText, _displayedTotal, target);
+                    AnimateNumber(_displayedTotal, target);
                 }
                 else
                 {
-                    _totalText.Text = FormatCredit(target);
+                    SetTotalDisplay(target, _useTwoDecimals);
                 }
                 _displayedTotal = target;
                 _hasDisplayedTotal = true;
             }
             else
             {
-                _totalText.Text = "—";
+                SetTotalDisplay(null, false);
                 _hasDisplayedTotal = false;
             }
 
             _rowsPanel.Children.Clear();
-            var list = data.profiles ?? new ProfileRow[0];
+            _rowBorders.Clear();
+            _rowProfiles.Clear();
+            _focusIndex = -1;
             for (int i = 0; i < list.Length; i++)
             {
-                var card = BuildAccountRow(list[i], i < list.Length - 1, staggerRows ? i : -1);
-                _rowsPanel.Children.Add(card);
+                var rowEl = BuildAccountRow(list[i], i < list.Length - 1, staggerRows ? i : -1);
+                _rowsPanel.Children.Add(rowEl);
+                _rowBorders.Add((Border)rowEl);
+                _rowProfiles.Add(list[i]);
             }
         }
 
-        private void AnimateNumber(TextBlock tb, double from, double to)
+        private void SetTotalDisplay(double? val, bool showDecimals)
+        {
+            if (!val.HasValue)
+            {
+                _totalIntRun.Text = "—";
+                _totalIntRun.Foreground = Palette.Brush(Palette.Subtle);
+                _totalFracRun.Text = "";
+                return;
+            }
+            _totalIntRun.Foreground = Palette.Brush(Palette.Ink);
+            string formatted = val.Value.ToString(showDecimals ? "0.00" : "0", CultureInfo.InvariantCulture);
+            int dotIdx = formatted.IndexOf('.');
+            if (dotIdx >= 0)
+            {
+                _totalIntRun.Text = formatted.Substring(0, dotIdx);
+                _totalFracRun.Text = formatted.Substring(dotIdx);
+            }
+            else
+            {
+                _totalIntRun.Text = formatted;
+                _totalFracRun.Text = "";
+            }
+        }
+
+        private void AnimateNumber(double from, double to)
         {
             var sw = Stopwatch.StartNew();
-            const double durMs = 380.0;
+            const double durMs = 360.0;
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
             timer.Tick += (s, e) =>
             {
                 double p = Math.Min(1.0, sw.Elapsed.TotalMilliseconds / durMs);
                 double ease = 1.0 - Math.Pow(1.0 - p, 3);
-                tb.Text = FormatCredit(from + (to - from) * ease);
+                SetTotalDisplay(from + (to - from) * ease, _useTwoDecimals);
                 if (p >= 1.0) timer.Stop();
             };
             timer.Start();
         }
 
-        private static string FormatCredit(double val)
+        private string FormatRowCredit(double val)
         {
-            if (Math.Abs(val - Math.Round(val)) < 0.005) return ((long)Math.Round(val)).ToString();
-            return val.ToString("0.00");
+            if (_useTwoDecimals) return val.ToString("0.00", CultureInfo.InvariantCulture);
+            if (Math.Abs(val - Math.Round(val)) < 0.005) return ((long)Math.Round(val)).ToString(CultureInfo.InvariantCulture);
+            return val.ToString("0.00", CultureInfo.InvariantCulture);
+        }
+
+        private void SpawnRipple(Canvas host, MediaPoint origin, double width, double height, MediaColor color)
+        {
+            if (host == null || !GlassNative.AnimationsEnabled()) return;
+            double dx = Math.Max(origin.X, width - origin.X);
+            double dy = Math.Max(origin.Y, height - origin.Y);
+            double maxRadius = Math.Sqrt(dx * dx + dy * dy) + 12.0;
+            double diameter = Math.Max(40.0, maxRadius * 2.0);
+
+            var scale = new ScaleTransform(0.12, 0.12);
+            var ripple = new Ellipse
+            {
+                Width = diameter,
+                Height = diameter,
+                Fill = Palette.BuildRippleWaveBrush(color),
+                Opacity = 1.0,
+                RenderTransform = scale,
+                RenderTransformOrigin = new MediaPoint(0.5, 0.5),
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(ripple, origin.X - diameter / 2.0);
+            Canvas.SetTop(ripple, origin.Y - diameter / 2.0);
+            host.Children.Add(ripple);
+
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var scaleAnim = new DoubleAnimation(0.12, 1.0, TimeSpan.FromMilliseconds(460)) { EasingFunction = ease };
+            var fadeAnim = new DoubleAnimation(1.0, 0.0, TimeSpan.FromMilliseconds(500)) { EasingFunction = ease };
+            fadeAnim.Completed += (s, e) => host.Children.Remove(ripple);
+
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, scaleAnim);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, scaleAnim);
+            ripple.BeginAnimation(OpacityProperty, fadeAnim);
         }
 
         private UIElement BuildAccountRow(ProfileRow r, bool addGap, int staggerIndex)
         {
             bool isBad = r.severity == "error";
             bool isLow = !isBad && r.low;
-            bool isWarn = r.severity == "warning";
+            bool isWarn = !isBad && r.severity == "warning";
 
-            MediaColor dotColor = isBad ? Palette.Crimson : (isWarn ? Palette.Amber : (r.active ? Palette.Terracotta : Palette.Sage));
-            MediaColor bgColor = isBad ? Palette.RowError : (r.active ? Palette.CardActive : Colors.Transparent);
-            MediaColor borderColor = isBad ? Palette.ErrorBorder : (r.active ? Palette.ActiveBorder : Colors.Transparent);
+            MediaColor activeFill = _glassActive ? Palette.RowActiveGlass : Palette.RowActive;
+            MediaColor hoverFill = isBad
+                ? Palette.RowErrorHover
+                : (r.active ? Palette.RowActiveHover : (_glassActive ? Palette.RowHoverGlass : Palette.RowHover));
+            MediaColor baseBg = r.active ? activeFill : Colors.Transparent;
+            var bgBrush = new MediaSolidBrush(baseBg);
 
-            var bgBrush = new MediaSolidBrush(bgColor);
-            var borderBrush = new MediaSolidBrush(borderColor);
-            double strokeDip = ExactStrokeDip(GetCurrentDpiScale());
             var rowScale = new ScaleTransform(1.0, 1.0);
-            var rowLift = new TranslateTransform(0, staggerIndex >= 0 ? 8 : 0);
+            var rowLift = new TranslateTransform(0, staggerIndex >= 0 ? 5 : 0);
             var rowTg = new TransformGroup();
             rowTg.Children.Add(rowScale);
             rowTg.Children.Add(rowLift);
 
-            // 背景 Border 与圆角描边 Rectangle 分离：避免 WPF Border 在 125%/150%/200% DPI 下左右边粗细不一致
-            var card = new Grid
+            // Flat borderless row with concentric 8 DIP radius (outer 14 - inset 6 = 8).
+            var row = new Border
             {
-                Margin = new Thickness(0, 1, 0, addGap ? 6 : 1),
-                Cursor = System.Windows.Input.Cursors.Hand,
+                Background = bgBrush,
+                BorderBrush = System.Windows.Media.Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(8),
+                Margin = new Thickness(-10, 0, -10, addGap ? 2 : 0),
+                Padding = new Thickness(0),
+                Cursor = Cursors.Hand,
                 UseLayoutRounding = true,
                 SnapsToDevicePixels = true,
                 RenderTransform = rowTg,
@@ -785,175 +1327,104 @@ namespace CBSwitchTray
                 Opacity = staggerIndex >= 0 ? 0 : 1
             };
 
-            string detail = r.name + " · " + BuildSubText(r, isBad, isLow);
+            string detail = r.name + " · " + BuildSubText(r, isBad, isLow, false);
             if (r.sampledAt > 0) detail += "\n余额记录  " + DateTimeOffset.FromUnixTimeMilliseconds(r.sampledAt).ToLocalTime().ToString("MM-dd HH:mm:ss");
-            if (r.blockedReason == "uid_mismatch" || r.blockedReason == "duplicate_uid") detail += "\n终端 → 管理 → 登录修复";
-            card.ToolTip = detail + "\n右键在终端改名";
-            card.MouseRightButtonUp += (s, e) => { e.Handled = true; HideAnimated(); _onRename(r); };
+            if (r.blockedReason == "uid_mismatch" || r.blockedReason == "duplicate_uid") detail += "\n终端 → 账号管理 → 登录修复";
+            row.ToolTip = detail + "\n单击切换 · 右键更多";
 
-            var cardBg = new Border
-            {
-                Background = bgBrush,
-                BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(11),
-                SnapsToDevicePixels = true
-            };
-            card.Children.Add(cardBg);
+            var rowClip = new RectangleGeometry(new Rect(0, 0, 0, 0), 8, 8);
+            var fxLayer = new Grid { Clip = rowClip };
 
-            // 层叠容器：底为鼠标追光径向柔光（圆角几何单独裁剪），上为左侧陶土橙细竖条 + 内容
-            var layer = new Grid();
-
-            // 光标跟随的极淡暖陶土柔光
-            var spotlightBrush = new System.Windows.Media.RadialGradientBrush
+            // Cursor-following optical glass sheen (clipped strictly to concentric row bounds)
+            var sheenBrush = new RadialGradientBrush
             {
                 RadiusX = 0.55,
-                RadiusY = 1.15,
-                GradientOrigin = new MediaPoint(0.5, 0.5),
-                Center = new MediaPoint(0.5, 0.5)
+                RadiusY = 1.25,
+                Center = new MediaPoint(0.5, 0.5),
+                GradientOrigin = new MediaPoint(0.5, 0.5)
             };
-            MediaColor spotColor = isBad
-                ? MediaColor.FromArgb(26, 0xC0, 0x39, 0x2B)
-                : MediaColor.FromArgb(24, 0xD9, 0x77, 0x57);
-            spotlightBrush.GradientStops.Add(new GradientStop(spotColor, 0.0));
-            spotlightBrush.GradientStops.Add(new GradientStop(MediaColor.FromArgb(0, spotColor.R, spotColor.G, spotColor.B), 1.0));
-            double innerRadius = Math.Max(0, 11.0 - strokeDip);
-            var spotlightClip = new RectangleGeometry(new Rect(0, 0, 0, 0), innerRadius, innerRadius);
-            var spotlight = new WpfRect
-            {
-                Fill = spotlightBrush,
-                Clip = spotlightClip,
-                Opacity = 0,
-                IsHitTestVisible = false
-            };
-            layer.SizeChanged += (s, e) =>
-            {
-                double inset = strokeDip;
-                spotlightClip.Rect = new Rect(
-                    inset,
-                    inset,
-                    Math.Max(0, e.NewSize.Width - inset * 2.0),
-                    Math.Max(0, e.NewSize.Height - inset * 2.0));
-            };
-            layer.Children.Add(spotlight);
+            MediaColor spotTint = isBad ? MediaColor.FromArgb(0x28, Palette.Crimson.R, Palette.Crimson.G, Palette.Crimson.B) : Palette.SheenColor;
+            sheenBrush.GradientStops.Add(new GradientStop(spotTint, 0.0));
+            sheenBrush.GradientStops.Add(new GradientStop(MediaColor.FromArgb(0, spotTint.R, spotTint.G, spotTint.B), 1.0));
+            var sheen = new WpfRect { Name = "RowSheen", Fill = sheenBrush, Opacity = 0, IsHitTestVisible = false };
+            fxLayer.Children.Add(sheen);
 
-            // 左侧陶土橙指示细竖条
-            var accentBar = new Border
-            {
-                Width = 2.5,
-                Height = r.active ? 22 : 0,
-                CornerRadius = new CornerRadius(2),
-                Background = Palette.Brush(isBad ? Palette.Crimson : Palette.Terracotta),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(5, 0, 0, 0),
-                Opacity = r.active ? 0.95 : 0,
-                IsHitTestVisible = false
-            };
-            layer.Children.Add(accentBar);
+            // Click ripple layer (self-cleaning Ellipses spawned at exact click point)
+            var rippleHost = new Canvas { Name = "RowRippleHost", IsHitTestVisible = false };
+            fxLayer.Children.Add(rippleHost);
 
-            var grid = new Grid { Margin = new Thickness(14, 10, 14, 10) };
+            var grid = new Grid { Margin = new Thickness(10, 6.5, 10, 6.5) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(11) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var nameLine = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-            var dotWrap = new Grid { Width = 10, Height = 10, Margin = new Thickness(0, 1, 7, 0), VerticalAlignment = VerticalAlignment.Center };
-            var dot = new Ellipse { Width = 7, Height = 7, Fill = Palette.Brush(dotColor), HorizontalAlignment = System.Windows.HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            dotWrap.Children.Add(dot);
-
-            if (r.active && !isBad)
+            // Indicator rail: dot appears ONLY for error, warning, or active account (no green dots on normal rows)
+            ScaleTransform dotScale = null;
+            if (isBad || isWarn || r.active)
             {
-                var halo = new Ellipse
+                MediaColor dotColor = isBad ? Palette.Crimson : (isWarn ? Palette.Amber : Palette.Accent);
+                dotScale = new ScaleTransform(1.0, 1.0);
+                var dot = new Ellipse
                 {
-                    Width = 7,
-                    Height = 7,
+                    Width = 5,
+                    Height = 5,
                     Fill = Palette.Brush(dotColor),
-                    Opacity = 0.45,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    RenderTransform = dotScale,
                     RenderTransformOrigin = new MediaPoint(0.5, 0.5),
-                    RenderTransform = new ScaleTransform(1, 1)
+                    Margin = new Thickness(0, 1, 0, 0)
                 };
-                dotWrap.Children.Insert(0, halo);
-                var hs = (ScaleTransform)halo.RenderTransform;
-                var pulseS = new DoubleAnimation(1.0, 2.1, TimeSpan.FromSeconds(1.8)) { RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
-                var pulseO = new DoubleAnimation(0.5, 0.0, TimeSpan.FromSeconds(1.8)) { RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
-                hs.BeginAnimation(ScaleTransform.ScaleXProperty, pulseS);
-                hs.BeginAnimation(ScaleTransform.ScaleYProperty, pulseS);
-                halo.BeginAnimation(OpacityProperty, pulseO);
+                Grid.SetRow(dot, 0);
+                Grid.SetColumn(dot, 0);
+                grid.Children.Add(dot);
             }
-            nameLine.Children.Add(dotWrap);
 
-            nameLine.Children.Add(new TextBlock
+            // Line 1: account name (native Newsreader Medium when active) + right-aligned tabular balance
+            var nameTb = new TextBlock
             {
-                MaxWidth = r.active ? 87 : 124,
-                TextTrimming = TextTrimming.CharacterEllipsis,
                 Text = r.name,
                 FontFamily = Palette.SerifFont,
-                FontSize = 14.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Palette.Brush(Palette.Ink),
-                VerticalAlignment = VerticalAlignment.Center
-            });
+                FontSize = 14,
+                FontWeight = r.active ? FontWeights.Medium : FontWeights.Normal,
+                Foreground = Palette.Brush(r.active ? Palette.Ink : Palette.InkSecondary),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Grid.SetRow(nameTb, 0);
+            Grid.SetColumn(nameTb, 1);
+            grid.Children.Add(nameTb);
 
-            if (r.active)
-            {
-                nameLine.Children.Add(new Border
-                {
-                    Background = Palette.Brush(Palette.TerracottaTint),
-                    CornerRadius = new CornerRadius(999),
-                    Padding = new Thickness(6, 1, 6, 1),
-                    Margin = new Thickness(7, 1, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock
-                    {
-                        Text = "当前",
-                        FontFamily = Palette.SansFont,
-                        FontSize = 9.5,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = Palette.Brush(Palette.TerracottaDark)
-                    }
-                });
-            }
-            left.Children.Add(nameLine);
-
-            left.Children.Add(new TextBlock
-            {
-                Text = BuildSubText(r, isBad, isLow),
-                FontFamily = Palette.SansFont,
-                FontSize = 10.5,
-                Foreground = Palette.Brush(isBad ? Palette.Crimson : (isLow ? Palette.Amber : Palette.Muted)),
-                Margin = new Thickness(17, 2, 0, 0)
-            });
-            Grid.SetColumn(left, 0);
-            grid.Children.Add(left);
-
-            var rightBrush = new MediaSolidBrush(isLow ? Palette.Amber : Palette.Ink);
             var rightTb = new TextBlock
             {
+                HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(12, 0, 0, 0)
+                Margin = new Thickness(12, 0.5, 0, 0)
             };
             if (isBad && !r.balanceOk)
             {
-                rightTb.Text = r.balanceStatus == "auth_rejected" ? "401"
+                bool isNumericCode = r.balanceStatus == "auth_rejected";
+                rightTb.Text = isNumericCode ? "401"
                     : r.blockedReason == "duplicate_uid" ? "撞号"
                     : r.blockedReason == "expired" || r.balanceStatus == "expired" ? "过期"
                     : r.blockedReason == "logged_out" ? "已登出"
                     : !r.loggedIn ? "未登录"
                     : "异常";
-                rightTb.FontFamily = Palette.SansFont;
-                rightTb.FontSize = 12;
-                rightTb.FontWeight = FontWeights.SemiBold;
+                rightTb.FontFamily = isNumericCode ? Palette.MonoFont : Palette.SansFont;
+                rightTb.FontSize = isNumericCode ? 13 : 11.5;
+                rightTb.FontWeight = FontWeights.Normal;
                 rightTb.Foreground = Palette.Brush(Palette.Crimson);
             }
             else if (r.balanceOk && r.balance.HasValue)
             {
-                rightTb.Text = FormatCredit(r.balance.Value);
+                rightTb.Text = FormatRowCredit(r.balance.Value);
                 rightTb.FontFamily = Palette.MonoFont;
-                rightTb.FontSize = 15;
-                rightTb.FontWeight = FontWeights.SemiBold;
-                rightTb.Foreground = rightBrush;
-                System.Windows.Documents.Typography.SetNumeralAlignment(rightTb, FontNumeralAlignment.Tabular);
+                rightTb.FontSize = 13.5;
+                rightTb.FontWeight = FontWeights.Normal;
+                rightTb.Foreground = Palette.Brush(isLow ? Palette.Amber : (r.active ? Palette.Ink : Palette.InkSecondary));
+                Typography.SetNumeralAlignment(rightTb, FontNumeralAlignment.Tabular);
             }
             else
             {
@@ -962,124 +1433,144 @@ namespace CBSwitchTray
                 rightTb.FontSize = 12;
                 rightTb.Foreground = Palette.Brush(Palette.Subtle);
             }
-            Grid.SetColumn(rightTb, 1);
+            Grid.SetRow(rightTb, 0);
+            Grid.SetColumn(rightTb, 2);
             grid.Children.Add(rightTb);
 
-            layer.Children.Add(grid);
-            card.Children.Add(layer);
-
-            var cardStroke = new WpfRect
+            // Line 2: compact quiet status spanning columns 1..2 so long warnings never wrap tightly
+            var subTb = new TextBlock
             {
-                RadiusX = 11,
-                RadiusY = 11,
-                Stroke = borderBrush,
-                StrokeThickness = strokeDip,
-                Fill = System.Windows.Media.Brushes.Transparent,
-                IsHitTestVisible = false,
-                SnapsToDevicePixels = true
+                Text = BuildSubText(r, isBad, isLow, true),
+                FontFamily = Palette.SansFont,
+                FontSize = 10.5,
+                Foreground = Palette.Brush(isBad ? Palette.Crimson : (isLow ? Palette.Amber : (r.active ? Palette.Muted : Palette.Subtle))),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 1.5, 0, 0)
             };
-            card.Children.Add(cardStroke);
+            Grid.SetRow(subTb, 1);
+            Grid.SetColumn(subTb, 1);
+            Grid.SetColumnSpan(subTb, 2);
+            grid.Children.Add(subTb);
 
-            // 细腻微交互：微浮起 + 左侧细竖条滑出 + 暖纸追光 + 数字轻变暖色
-            MediaColor hoverBg = isBad ? Palette.RowErrorHover : (r.active ? Palette.CardActive : Palette.RowHover);
-            MediaColor hoverBorder = isBad ? Palette.ErrorBorder : (r.active ? Palette.Terracotta : Palette.HoverBorder);
-            MediaColor baseRightColor = isLow ? Palette.Amber : Palette.Ink;
-            MediaColor hoverRightColor = isLow ? Palette.Amber : Palette.TerracottaDark;
-
-            card.MouseEnter += (s, e) =>
+            fxLayer.Children.Add(grid);
+            fxLayer.SizeChanged += (s, e) =>
             {
-                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                bgBrush.BeginAnimation(MediaSolidBrush.ColorProperty, new ColorAnimation(hoverBg, TimeSpan.FromMilliseconds(130)));
-                borderBrush.BeginAnimation(MediaSolidBrush.ColorProperty, new ColorAnimation(hoverBorder, TimeSpan.FromMilliseconds(150)));
-                rowLift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-1.2, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
-                spotlight.BeginAnimation(OpacityProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(180)));
-                if (!r.active)
-                {
-                    accentBar.BeginAnimation(FrameworkElement.HeightProperty, new DoubleAnimation(18, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
-                    accentBar.BeginAnimation(OpacityProperty, new DoubleAnimation(0.75, TimeSpan.FromMilliseconds(160)));
-                }
-                if (r.balanceOk)
-                {
-                    rightBrush.BeginAnimation(MediaSolidBrush.ColorProperty, new ColorAnimation(hoverRightColor, TimeSpan.FromMilliseconds(140)));
-                }
+                rowClip.Rect = new Rect(0, 0, Math.Max(0, e.NewSize.Width), Math.Max(0, e.NewSize.Height));
             };
-            card.MouseMove += (s, e) =>
+            row.Child = fxLayer;
+
+            row.MouseEnter += (s, e) =>
             {
-                if (card.ActualWidth > 0 && card.ActualHeight > 0)
+                if (_focusIndex >= 0) SetKeyboardFocus(-1);
+                bgBrush.BeginAnimation(MediaSolidBrush.ColorProperty, new ColorAnimation(hoverFill, TimeSpan.FromMilliseconds(120)));
+                if (GlassNative.AnimationsEnabled())
                 {
-                    var pt = e.GetPosition(card);
-                    var norm = new MediaPoint(pt.X / card.ActualWidth, pt.Y / card.ActualHeight);
-                    spotlightBrush.Center = norm;
-                    spotlightBrush.GradientOrigin = norm;
+                    sheen.BeginAnimation(OpacityProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(150)));
+                    if (dotScale != null)
+                    {
+                        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                        dotScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.24, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+                        dotScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.24, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+                    }
                 }
             };
-            card.MouseLeave += (s, e) =>
+            row.MouseMove += (s, e) =>
             {
-                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                bgBrush.BeginAnimation(MediaSolidBrush.ColorProperty, new ColorAnimation(bgColor, TimeSpan.FromMilliseconds(160)));
-                borderBrush.BeginAnimation(MediaSolidBrush.ColorProperty, new ColorAnimation(borderColor, TimeSpan.FromMilliseconds(170)));
-                rowLift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
+                if (fxLayer.ActualWidth > 0 && fxLayer.ActualHeight > 0)
+                {
+                    var pt = e.GetPosition(fxLayer);
+                    var norm = new MediaPoint(pt.X / fxLayer.ActualWidth, pt.Y / fxLayer.ActualHeight);
+                    sheenBrush.Center = norm;
+                    sheenBrush.GradientOrigin = norm;
+                }
+            };
+            row.MouseLeave += (s, e) =>
+            {
+                bgBrush.BeginAnimation(MediaSolidBrush.ColorProperty, new ColorAnimation(baseBg, TimeSpan.FromMilliseconds(160)));
+                sheen.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(190)));
                 rowScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(120)));
                 rowScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(120)));
-                spotlight.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)));
-                if (!r.active)
+                if (dotScale != null)
                 {
-                    accentBar.BeginAnimation(FrameworkElement.HeightProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
-                    accentBar.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(140)));
-                }
-                if (r.balanceOk)
-                {
-                    rightBrush.BeginAnimation(MediaSolidBrush.ColorProperty, new ColorAnimation(baseRightColor, TimeSpan.FromMilliseconds(160)));
+                    dotScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(160)));
+                    dotScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(160)));
                 }
             };
-            card.MouseLeftButtonDown += (s, e) =>
+            row.MouseLeftButtonDown += (s, e) =>
             {
-                rowScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.98, TimeSpan.FromMilliseconds(75)));
-                rowScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.98, TimeSpan.FromMilliseconds(75)));
+                var pt = e.GetPosition(fxLayer);
+                SpawnRipple(rippleHost, pt, fxLayer.ActualWidth, fxLayer.ActualHeight, isBad ? MediaColor.FromArgb(0x28, Palette.Crimson.R, Palette.Crimson.G, Palette.Crimson.B) : Palette.RippleColor);
+                if (GlassNative.AnimationsEnabled())
+                {
+                    rowScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.982, TimeSpan.FromMilliseconds(65)));
+                    rowScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.982, TimeSpan.FromMilliseconds(65)));
+                }
             };
-            card.MouseLeftButtonUp += (s, e) =>
+            row.MouseLeftButtonUp += (s, e) =>
             {
-                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                rowScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
-                rowScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
-                _onSelectProfile(r);
+                if (GlassNative.AnimationsEnabled())
+                {
+                    var spring = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.28 };
+                    rowScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(210)) { EasingFunction = spring });
+                    rowScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(210)) { EasingFunction = spring });
+                }
+                if (_onSelectProfile != null) _onSelectProfile(r);
+            };
+            row.MouseRightButtonUp += (s, e) =>
+            {
+                e.Handled = true;
+                var menu = BuildRowContextMenu(r);
+                menu.PlacementTarget = row;
+                menu.Placement = PlacementMode.MousePoint;
+                menu.IsOpen = true;
             };
 
-            // 入场错峰轻浮
-            if (staggerIndex >= 0)
+            if (staggerIndex >= 0 && GlassNative.AnimationsEnabled())
             {
-                var delay = TimeSpan.FromMilliseconds(35 + staggerIndex * 45);
+                var delay = TimeSpan.FromMilliseconds(25 + staggerIndex * 35);
                 var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                card.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(210)) { BeginTime = delay, EasingFunction = ease });
-                rowLift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(230)) { BeginTime = delay, EasingFunction = ease });
+                row.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { BeginTime = delay, EasingFunction = ease });
+                rowLift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(5, 0, TimeSpan.FromMilliseconds(190)) { BeginTime = delay, EasingFunction = ease });
+            }
+            else if (staggerIndex >= 0)
+            {
+                row.Opacity = 1;
+                rowLift.Y = 0;
             }
 
-            return card;
+            return row;
         }
 
-        private static string BuildSubText(ProfileRow r, bool isBad, bool isLow)
+        private static string BuildSubText(ProfileRow r, bool isBad, bool isLow, bool includeActiveTag)
         {
-            if (r.blockedReason == "name_collision") return "签到账号同名冲突";
-            if (r.blockedReason == "invalid_auth") return "凭据损坏 · 请点终端重登";
-            if (r.balanceStatus == "mismatch") return "快照身份不符";
-            if (r.blockedReason == "duplicate_uid") return "与 " + string.Join(",", r.conflictWith ?? new string[0]) + " 撞号";
-            if (r.blockedReason == "uid_mismatch") return "身份与绑定不符";
-            if (r.blockedReason == "logged_out") return "已登出 · 请点终端重登";
-            if (r.blockedReason == "expired" || r.balanceStatus == "expired") return "凭据已过期 · 请重登";
-            if (r.balanceStatus == "auth_rejected") return "凭据失效 · 请点终端重登";
-            if (!r.loggedIn) return "未登录 · 请点终端登录";
-            if (r.signinError) return (r.todaySigned ? "已签 · 检查异常 " : "签到异常 · ") + (string.IsNullOrEmpty(r.signinResult) ? "请检查" : r.signinResult);
-            if (r.stale && r.sampledAt > 0) return "缓存 · " + DateTimeOffset.FromUnixTimeMilliseconds(r.sampledAt).ToLocalTime().ToString("MM-dd HH:mm");
-            if (r.balanceStatus == "network") return "网络波动 · 未判掉线";
-            if (r.balanceStatus == "forbidden") return "余额查询无权限";
-            if (r.balanceStatus == "missing") return "快照不存在";
-            if (isLow) return "积分偏低" + (r.streakDays.HasValue ? " · " + r.streakDays.Value + "天" : "");
+            string status;
+            if (r.blockedReason == "name_collision") status = "签到账号同名冲突";
+            else if (r.blockedReason == "invalid_auth") status = "凭据损坏 · 需重登";
+            else if (r.balanceStatus == "mismatch") status = "快照身份不符";
+            else if (r.blockedReason == "duplicate_uid") status = "与 " + string.Join(",", r.conflictWith ?? new string[0]) + " 撞号";
+            else if (r.blockedReason == "uid_mismatch") status = "身份与绑定不符";
+            else if (r.blockedReason == "logged_out") status = "已登出 · 需重登";
+            else if (r.blockedReason == "expired" || r.balanceStatus == "expired") status = "凭据已过期 · 重登";
+            else if (r.balanceStatus == "auth_rejected") status = "凭据失效 · 需重登";
+            else if (!r.loggedIn) status = "未登录 · 终端登录";
+            else if (r.signinError) status = (r.todaySigned ? "已签 · 异常 " : "签到异常 · ") + (string.IsNullOrEmpty(r.signinResult) ? "请检查" : r.signinResult);
+            else if (r.stale && r.sampledAt > 0) status = "缓存 · " + DateTimeOffset.FromUnixTimeMilliseconds(r.sampledAt).ToLocalTime().ToString("MM-dd HH:mm");
+            else if (r.balanceStatus == "network") status = "网络波动 · 未判掉线";
+            else if (r.balanceStatus == "forbidden") status = "余额查询无权限";
+            else if (r.balanceStatus == "missing") status = "快照不存在";
+            else if (isLow) status = "积分偏低" + (r.streakDays.HasValue ? " · " + r.streakDays.Value + "天" : "");
+            else if (!r.signinEnabled) status = "签到未启用";
+            else
+            {
+                status = r.todaySigned ? "已签" : "待签";
+                if (r.streakDays.HasValue) status += " " + r.streakDays.Value + "天";
+            }
 
-            if (!r.signinEnabled) return "签到未启用";
-            var parts = new List<string>();
-            parts.Add(r.todaySigned ? "✓ 已签" : "待签到");
-            if (r.streakDays.HasValue) parts.Add(r.streakDays.Value + "天");
-            return string.Join(" · ", parts);
+            if (includeActiveTag && r.active && !isBad)
+            {
+                return "当前 · " + status;
+            }
+            return status;
         }
 
         public void ShowNearTray(StatusPayload currentData)
@@ -1095,21 +1586,24 @@ namespace CBSwitchTray
             if (!IsVisible)
             {
                 _shellWrap.Opacity = 0;
-                _slide.Y = 12;
-                _scale.ScaleX = 0.97;
-                _scale.ScaleY = 0.97;
+                _slide.Y = 8;
+                _scale.ScaleX = 0.98;
+                _scale.ScaleY = 0.98;
                 Show();
             }
-            _shellStroke.StrokeThickness = ExactStrokeDip(GetCurrentDpiScale());
+            double strokeDip = ExactStrokeDip(GetCurrentDpiScale());
+            _shellStroke.StrokeThickness = strokeDip;
+            _topDivider.Height = strokeDip;
+            _bottomDivider.Height = strokeDip;
             UpdateLayout();
             PositionAboveTaskbar();
             Activate();
 
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            _shellWrap.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(190)) { EasingFunction = ease });
-            _slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(230)) { EasingFunction = ease });
-            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(230)) { EasingFunction = ease });
-            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(230)) { EasingFunction = ease });
+            _shellWrap.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
+            _slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(190)) { EasingFunction = ease });
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(190)) { EasingFunction = ease });
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(190)) { EasingFunction = ease });
         }
 
         public void HideAnimated()
@@ -1117,8 +1611,8 @@ namespace CBSwitchTray
             if (!IsVisible || _isClosingAnim) return;
             _isClosingAnim = true;
             var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
-            _shellWrap.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease });
-            _slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease });
+            _shellWrap.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(120)) { EasingFunction = ease });
+            _slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(6, TimeSpan.FromMilliseconds(120)) { EasingFunction = ease });
             _hideTimer.Start();
         }
 
@@ -1142,11 +1636,12 @@ namespace CBSwitchTray
             double waBottom = wa.Bottom / dpiY;
             double mx = mouse.X / dpiX;
 
+            double pad = _useNativeWin11Backdrop ? -10.0 : 8.0; // Native Win11 window gets 10 DIP breathing margin from taskbar/edge
             double targetLeft = mx - ActualWidth / 2.0;
-            if (targetLeft + ActualWidth > waRight + 10) targetLeft = waRight - ActualWidth + 10;
-            if (targetLeft < waLeft - 10) targetLeft = waLeft - 10;
+            if (targetLeft + ActualWidth > waRight + pad) targetLeft = waRight - ActualWidth + pad;
+            if (targetLeft < waLeft - pad) targetLeft = waLeft - pad;
 
-            double targetTop = waBottom - ActualHeight + 10;
+            double targetTop = waBottom - ActualHeight + pad;
             if (targetTop < waTop) targetTop = waTop;
 
             Left = Math.Round(targetLeft);
@@ -1225,7 +1720,6 @@ namespace CBSwitchTray
                 : (cfg != null && !string.IsNullOrEmpty(cfg.nodeExe)) ? cfg.nodeExe
                 : FindNodeOnPath();
 
-
             if (File.Exists(_iconPath))
             {
                 try
@@ -1234,7 +1728,6 @@ namespace CBSwitchTray
                     using (var ms = new MemoryStream(bytes))
                     using (var loaded = System.Drawing.Image.FromStream(ms))
                     {
-                        // 预缩放到 64x64，减少常驻位图内存（托盘图标仅需 <=64px）
                         var small = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
                         using (var g = Graphics.FromImage(small))
                         {
@@ -1331,7 +1824,17 @@ namespace CBSwitchTray
         {
             if (_popup == null)
             {
-                _popup = new TrayPopupWindow(_iconPath, TriggerRefreshAsync, OpenCli, RequestSwitchProfile, RenameInTerminal, TrimMemory);
+                _popup = new TrayPopupWindow(
+                    () => OpenCli("manage"),
+                    TriggerRefreshAsync,
+                    OpenCli,
+                    () => OpenCli("settings"),
+                    RequestSwitchProfile,
+                    RenameInTerminal,
+                    ToggleAutostart,
+                    IsAutostartEnabled,
+                    ExitApp,
+                    TrimMemory);
                 _popup.SetRefreshing(_refreshInFlight);
             }
             return _popup;
@@ -1374,8 +1877,8 @@ namespace CBSwitchTray
             if (p.balanceOk && p.balance.HasValue)
             {
                 return Math.Abs(p.balance.Value - Math.Round(p.balance.Value)) < 0.005
-                    ? ((long)Math.Round(p.balance.Value)).ToString()
-                    : p.balance.Value.ToString("0.00");
+                    ? ((long)Math.Round(p.balance.Value)).ToString(CultureInfo.InvariantCulture)
+                    : p.balance.Value.ToString("0.00", CultureInfo.InvariantCulture);
             }
             if (p.balanceStatus == "auth_rejected") return "401";
             if (p.blockedReason == "expired" || p.balanceStatus == "expired") return "过期";
@@ -1393,7 +1896,7 @@ namespace CBSwitchTray
 
             _menu = new Forms.ContextMenuStrip();
             _menu.Items.Add("刷新余额", null, (s, ev) => TriggerRefreshAsync());
-            _menu.Items.Add("账号管理", null, (s, ev) => OpenCli());
+            _menu.Items.Add("账号管理", null, (s, ev) => OpenCli("manage"));
             _menu.Items.Add("终端设置", null, (s, ev) => OpenCli("settings"));
             _autostartItem = new Forms.ToolStripMenuItem("开机自启") { CheckOnClick = false };
             _autostartItem.Click += (s, ev) => ToggleAutostart();
@@ -1422,7 +1925,6 @@ namespace CBSwitchTray
                     _popup.HideAnimated();
                     return;
                 }
-                // 防抖：点击托盘图标触发 Deactivated 关闭后 220ms 内不再重新弹开
                 if (_popup != null)
                 {
                     int elapsed = unchecked(Environment.TickCount - _popup.LastHideTick);
@@ -1468,11 +1970,8 @@ namespace CBSwitchTray
             {
                 if (_exitRequested) return;
                 bool light = UseLight(_lastPayload);
-                if (light != Palette.IsLight)
-                {
-                    Palette.ApplyTheme(light);
-                    if (_popup != null) _popup.ApplyCurrentTheme(_popup.IsVisible ? _lastPayload : null);
-                }
+                Palette.ApplyTheme(light);
+                if (_popup != null) _popup.ApplyCurrentTheme(_popup.IsVisible ? _lastPayload : null);
                 UpdateTrayVisual(_lastPayload);
             }));
         }
@@ -1756,31 +2255,31 @@ namespace CBSwitchTray
                     g.DrawImage(_baseIconBitmap, new System.Drawing.Rectangle(0, 0, size, size));
                 }
 
+                // Anomaly badge appears on taskbar icon only when a profile needs attention.
                 if (data != null && data.ok && data.profiles != null)
                 {
                     bool anyBad = false, anyWarn = false;
                     foreach (var p in data.profiles)
                     {
-                        bool bad = p.severity == "error";
-                        bool warn = p.severity == "warning";
-                        if (bad) anyBad = true;
-                        else if (warn) anyWarn = true;
+                        if (p.severity == "error") anyBad = true;
+                        else if (p.severity == "warning") anyWarn = true;
                     }
-                    System.Drawing.Color dot = anyBad
-                        ? System.Drawing.Color.FromArgb(0xC0, 0x39, 0x2B)
-                        : anyWarn
-                            ? System.Drawing.Color.FromArgb(0xD9, 0x77, 0x57)
-                            : System.Drawing.Color.FromArgb(0x2E, 0x7D, 0x5B);
-
-                    bool taskbarLight = Palette.ReadWindowsTaskbarUseLight();
-                    System.Drawing.Color ring = taskbarLight
-                        ? System.Drawing.Color.FromArgb(0xFA, 0xF9, 0xF5)
-                        : System.Drawing.Color.FromArgb(0x21, 0x20, 0x1E);
-                    using (var borderBrush = new SolidBrush(ring))
-                    using (var dotBrush = new SolidBrush(dot))
+                    if (anyBad || anyWarn)
                     {
-                        g.FillEllipse(borderBrush, size - 25, size - 25, 24, 24);
-                        g.FillEllipse(dotBrush, size - 21, size - 21, 16, 16);
+                        System.Drawing.Color dot = anyBad
+                            ? System.Drawing.Color.FromArgb(0xA8, 0x32, 0x2E)
+                            : System.Drawing.Color.FromArgb(0x8E, 0x52, 0x0A);
+
+                        bool taskbarLight = Palette.ReadWindowsTaskbarUseLight();
+                        System.Drawing.Color ring = taskbarLight
+                            ? System.Drawing.Color.FromArgb(0xF7, 0xF8, 0xF9)
+                            : System.Drawing.Color.FromArgb(0x16, 0x18, 0x1B);
+                        using (var borderBrush = new SolidBrush(ring))
+                        using (var dotBrush = new SolidBrush(dot))
+                        {
+                            g.FillEllipse(borderBrush, size - 25, size - 25, 24, 24);
+                            g.FillEllipse(dotBrush, size - 21, size - 21, 16, 16);
+                        }
                     }
                 }
 
@@ -1848,7 +2347,7 @@ namespace CBSwitchTray
         public static void Main()
         {
             try { SetProcessDPIAware(); } catch { }
-            // 强制软件渲染：避免加载 Intel/NVIDIA GPU 驱动与 D3D9on12 着色器（内存可省 120MB+，减少 20+ 后台线程）
+            // Software rendering keeps idle memory low and avoids loading GPU drivers.
             try { RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly; } catch { }
             bool createdNew;
             using (var mutex = new Mutex(true, @"Local\BuddyProfiles.CBSwitch.Tray", out createdNew))

@@ -163,7 +163,7 @@ function evaluateWatchAlerts(prevWatch, signinByAcct, balanceCache, regAccounts,
         const hhmm = formatLocalTime(nowMs).slice(11, 16);
         toasts.push({
           title: 'CB Switch 签到提醒',
-          message: `截至 ${hhmm}，账号「${displayName}」今日尚无签到成功记录，建议打开 CB Switch 在「诊断」中查看最近签到。`,
+          message: `截至 ${hhmm}，账号「${displayName}」今日尚无签到成功记录，建议打开 CB Switch 在「设置 → 健康检查」中查看签到。`,
         });
         next.lastMissedDate = today;
       }

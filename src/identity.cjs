@@ -29,7 +29,7 @@ function validateProfileName(name, existingProfiles) {
     return { ok: false, error: `「${trimmed}」是自动签到的保留名，请换一个备注` };
   }
   if ((existingProfiles || []).some(p => String(p.name || '').toLowerCase() === trimmed.toLowerCase())) {
-    return { ok: false, error: '备注已存在，已移出列表的账号可在「管理」中恢复' };
+    return { ok: false, error: '备注已存在，已移出列表的账号可在「账号管理」中恢复' };
   }
   return { ok: true, name: trimmed };
 }
@@ -58,9 +58,9 @@ function detectUidConflicts(profiles, authMap) {
 
 function assertIdentity(p, auth, conflict) {
   const reason = identityReason(p, auth, conflict);
-  if (reason === 'duplicate_uid') throw Error('账号撞号，请在终端「管理」中选择「登录修复」');
-  if (reason === 'uid_mismatch') throw Error('身份与绑定不符，请在「管理」中选择「登录修复」');
-  if (reason === 'invalid_auth' || reason === 'logged_out') throw Error('凭据无法读取，请在「管理」中选择「登录修复」');
+  if (reason === 'duplicate_uid') throw Error('账号撞号，请在终端「账号管理」中选择「登录修复」');
+  if (reason === 'uid_mismatch') throw Error('身份与绑定不符，请在「账号管理」中选择「登录修复」');
+  if (reason === 'invalid_auth' || reason === 'logged_out') throw Error('凭据无法读取，请在「账号管理」中选择「登录修复」');
 }
 
 

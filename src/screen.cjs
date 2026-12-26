@@ -91,7 +91,7 @@ function render(view, columns, rows, color) {
   const line = (k,t) => lines.push(paint(k,fit(t,w,false)));
   const border = (a,b) => line('line', a+'─'.repeat(Math.max(0,w-2))+b);
   const brand = 'CB Switch  v1.3.0' + (preview ? '  ·  离线体验' : '');
-  const summary = '积分  '+(s.total ?? '—')+'    签到  '+(s.linked ? s.signed+'/'+s.linked : '—')+
+  const summary = '积分  '+(s.total ?? '—')+'    '+({auto:'自动签到',read:'签到只读',off:'签到关闭'}[s.signinMode] || '签到')+'  '+(s.linked ? s.signed+'/'+s.linked : '—')+
     (s.fromCache && s.counted ? '    本地缓存' : '');
   if (full) {
     const logo = logos[rows>=25 ? 1 : 0];

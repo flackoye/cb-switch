@@ -1,11 +1,12 @@
 # One-click installer for CB Switch (Windows 10/11)
-# Preserve profiles and user settings. Only change integration mode on explicit selection.
+# Preserve profiles and user settings. Default to daily sign-in on fresh installs only.
 param(
     [switch]$NoPath,
     [switch]$NoShortcut,
     [switch]$NoAutostart,
     [switch]$NoLaunch,
     [switch]$InstallAutoSignin,
+    [switch]$ReportSignin,
     [ValidateSet('off','read','auto')][string]$SigninMode,
     [switch]$NoTasks,
     [string]$InstallDir = $PSScriptRoot
@@ -61,6 +62,8 @@ if (!(Test-Path -LiteralPath "$PSScriptRoot\src\buddy.cjs") -and
 # 3. Initialize profiles.json + default isolated folder if missing
 New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "workspace") | Out-Null
 $profilesPath = Join-Path $InstallDir "profiles.json"
+$cfgPath = Join-Path $binDir 'config.json'
+$fresh = !(Test-Path -LiteralPath $profilesPath) -and !(Test-Path -LiteralPath $cfgPath)
 if (-not (Test-Path -LiteralPath $profilesPath)) {
     $defaultDir = Join-Path $InstallDir "default\.codebuddy"
     New-Item -ItemType Directory -Force -Path $defaultDir | Out-Null
@@ -78,8 +81,9 @@ if (-not (Test-Path -LiteralPath $profilesPath)) {
     Write-Host "[OK] Kept existing profiles.json." -ForegroundColor Green
 }
 
-# 4. Only explicit opt-in permits network, binding and scheduled tasks.
-$cfgPath = Join-Path $binDir 'config.json'
+# 4. Preserve existing settings on upgrade. NoTasks also suppresses implicit downloads.
+$signinResult = 0
+if ($fresh -and !$NoTasks -and !$SigninMode) { $SigninMode = 'auto' }
 $cfg = @{}
 if (Test-Path -LiteralPath $cfgPath) {
     $loaded = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -89,62 +93,88 @@ if (Test-Path -LiteralPath $cfgPath) {
 if ($InstallAutoSignin) { $SigninMode = 'auto' }
 if ($SigninMode) {
     if ($SigninMode -eq 'auto') {
-        $autoDir = Join-Path $InstallDir 'workbuddy-auto-signin'
-        if ($cfg.autoSigninDir -and $cfg.autoSigninDir -ine $autoDir) {
-            if (!(Test-Path -LiteralPath (Join-Path $cfg.autoSigninDir 'signin.py'))) {
-                throw 'Configured signin.py not found. Preserved existing configuration.'
-            }
-        } else {
-            $commit = '850f247b49f72186bef8e81a8ae67132bf559a74'
-            $hashes = @{
-                'signin.py' = '5abd565a00533f6c8b13e80fbb498f0b79437f671945865500a18a694398be9e'
-                'LICENSE' = '10d8eaa57b1d26c6ed73d22b7c75a0f9329b160e4dd5cd538538ea65399d2364'
-            }
-            $stage = Join-Path $InstallDir ('cb-stage-' + [guid]::NewGuid().ToString('N'))
-            New-Item -ItemType Directory -Path $stage | Out-Null
-            try {
-                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                $zip = Join-Path $stage 'upstream.zip'
-                $urls = @("https://codeload.github.com/88lin/workbuddy-auto-signin/zip/$commit",
-                    "https://github.com/88lin/workbuddy-auto-signin/archive/$commit.zip")
-                foreach ($url in $urls) {
-                    try {
-                        Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 35
-                        break
-                    } catch { if ($url -eq $urls[-1]) { throw } }
+        Write-Host 'Setting up daily sign-in (00:05), online checks using local login snapshots, and alerts.'
+        try {
+            if (!$NoTasks) {
+                if ($cfg.pythonExe) {
+                    $pythonExe = $cfg.pythonExe
+                    $pythonwExe = Join-Path (Split-Path $pythonExe) 'pythonw.exe'
                 }
-                Expand-Archive -LiteralPath $zip -DestinationPath $stage
-                $inner = Join-Path $stage "workbuddy-auto-signin-$commit"
-                foreach ($file in $hashes.Keys) {
-                    if ((Get-FileHash -LiteralPath (Join-Path $inner $file) -Algorithm SHA256).Hash -ne $hashes[$file]) {
-                        throw "Upstream verification failed for $file"
+                if (!$pythonExe -or !$pythonwExe -or !(Test-Path -LiteralPath $pythonwExe)) { throw 'Python 3.10+ with pythonw required.' }
+                & $pythonExe -c 'import sys; sys.exit(sys.version_info < (3,10))'
+                if ($LASTEXITCODE) { throw 'Python 3.10+ required.' }
+            }
+            $autoDir = Join-Path $InstallDir 'workbuddy-auto-signin'
+            if ($cfg.autoSigninDir -and $cfg.autoSigninDir -ine $autoDir) {
+                if (!(Test-Path -LiteralPath (Join-Path $cfg.autoSigninDir 'signin.py'))) {
+                    throw 'Configured signin.py not found. Preserved existing configuration.'
+                }
+            } else {
+                $commit = '850f247b49f72186bef8e81a8ae67132bf559a74'
+                $hashes = @{
+                    'signin.py' = '5abd565a00533f6c8b13e80fbb498f0b79437f671945865500a18a694398be9e'
+                    'LICENSE' = '10d8eaa57b1d26c6ed73d22b7c75a0f9329b160e4dd5cd538538ea65399d2364'
+                }
+                $stage = Join-Path $InstallDir ('cb-stage-' + [guid]::NewGuid().ToString('N'))
+                New-Item -ItemType Directory -Path $stage | Out-Null
+                try {
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                    $zip = Join-Path $stage 'upstream.zip'
+                    $urls = @("https://codeload.github.com/88lin/workbuddy-auto-signin/zip/$commit",
+                        "https://github.com/88lin/workbuddy-auto-signin/archive/$commit.zip")
+                    foreach ($url in $urls) {
+                        try {
+                            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 35
+                            break
+                        } catch { if ($url -eq $urls[-1]) { throw } }
+                    }
+                    Expand-Archive -LiteralPath $zip -DestinationPath $stage
+                    $inner = Join-Path $stage "workbuddy-auto-signin-$commit"
+                    foreach ($file in $hashes.Keys) {
+                        if ((Get-FileHash -LiteralPath (Join-Path $inner $file) -Algorithm SHA256).Hash -ne $hashes[$file]) {
+                            throw "Upstream verification failed for $file"
+                        }
+                    }
+                    New-Item -ItemType Directory -Force -Path $autoDir | Out-Null
+                    foreach ($file in @('LICENSE','signin.py')) {
+                        $src = Join-Path $inner $file
+                        $dest = Join-Path $autoDir $file
+                        if (Test-Path -LiteralPath $dest) { [IO.File]::Replace($src,$dest,"$dest.bak") }
+                        else { [IO.File]::Move($src,$dest) }
+                    }
+                    $cfg.autoSigninDir = $autoDir
+                } finally {
+                    if ((Split-Path -Parent $stage) -eq $InstallDir.TrimEnd('\') -and (Split-Path -Leaf $stage) -like 'cb-stage-*') {
+                        Remove-Item -LiteralPath $stage -Recurse -Force
                     }
                 }
-                New-Item -ItemType Directory -Force -Path $autoDir | Out-Null
-                foreach ($file in @('LICENSE','signin.py')) {
-                    $src = Join-Path $inner $file
-                    $dest = Join-Path $autoDir $file
-                    if (Test-Path -LiteralPath $dest) { [IO.File]::Replace($src,$dest,"$dest.bak") }
-                    else { [IO.File]::Move($src,$dest) }
-                }
-                $cfg.autoSigninDir = $autoDir
-            } finally {
-                if ((Split-Path -Parent $stage) -eq $InstallDir.TrimEnd('\') -and (Split-Path -Leaf $stage) -like 'cb-stage-*') {
-                    Remove-Item -LiteralPath $stage -Recurse -Force
-                }
             }
+            if ($pythonExe -and !$cfg.pythonExe) { $cfg.pythonExe = $pythonExe }
+            if (!$NoTasks) {
+                . "$PSScriptRoot\tasks.ps1"
+                Set-CBSwitchTasks -BinDir $binDir -Pythonw $pythonwExe -Enable $true
+            }
+        } catch {
+            if ($NoTasks) { throw }
+            Write-Warning "Auto-sign-in setup failed. Previous settings kept. $($_.Exception.Message)"
+            $signinResult = 10
+            $SigninMode = $null
         }
-        if ($pythonExe -and !$cfg.pythonExe) { $cfg.pythonExe = $pythonExe }
     }
+}
+if ($SigninMode) {
     $cfg.signinMode = $SigninMode.ToLowerInvariant()
     $tmpCfg = $cfgPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     [IO.File]::WriteAllText($tmpCfg, ($cfg | ConvertTo-Json -Depth 32), (New-Object Text.UTF8Encoding($false)))
     if (Test-Path -LiteralPath $cfgPath) { [IO.File]::Replace($tmpCfg,$cfgPath,"$cfgPath.bak") }
     else { [IO.File]::Move($tmpCfg,$cfgPath) }
 
-    if (!$NoTasks -and ($SigninMode -eq 'auto' -or $loaded.signinMode -eq 'auto' -or $loaded.autoSigninDir)) {
+    if (!$NoTasks -and $SigninMode -eq 'auto') {
+        $signinResult = 11
+        Write-Host '[OK] Auto-sign-in enabled. Log in first. To disable, open Settings.' -ForegroundColor Green
+    } elseif (!$NoTasks -and ($loaded.signinMode -eq 'auto' -or $loaded.autoSigninDir)) {
         . "$PSScriptRoot\tasks.ps1"
-        Set-CBSwitchTasks -BinDir $binDir -Pythonw $pythonwExe -Enable ($SigninMode -eq 'auto')
+        Set-CBSwitchTasks -BinDir $binDir -Pythonw $pythonwExe -Enable $false
     }
 }
 
@@ -212,3 +242,5 @@ if (-not $NoLaunch -and (Test-Path -LiteralPath $trayExe)) {
 }
 
 Write-Host "CB Switch files installed. Run node bin/buddy.cjs doctor for details." -ForegroundColor Cyan
+
+if ($ReportSignin) { exit $signinResult }

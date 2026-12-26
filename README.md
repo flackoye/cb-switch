@@ -25,15 +25,15 @@
 前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.3.0.exe`**，双击按向导勾选即可自动完成：
 - 安装预编译 `cb_tray.exe` 与 CLI 脚本到 `%LOCALAPPDATA%\CBSwitch`（无需管理员权限）
 - 初始化 `profiles.json`、配置用户 `PATH`、创建桌面/开始菜单快捷方式、开启托盘自启
-- **可选一键联动**：勾选后自动从 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 官方 GitHub 下载固定版本 `850f247`，验证 SHA-256，保留 MIT 许可证并配置定时签到与掉线告警
+- **新装默认勾选自动签到**，可在安装时取消。安装器从 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 官方 GitHub 下载固定版本 `850f247`，验证 SHA-256，保留 MIT 许可证并配置定时签到与掉线告警
 
 ### 方式二：绿色版 `.zip` / 源码安装
-- 绿色版：下载 `cb-switch-v1.3.0-win-x64.zip` → 解压 → 双击 `install.cmd`
+- 绿色版：下载 `cb-switch-v1.3.0-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
 - 源码版：
 ```powershell
 git clone https://github.com/flackoye/cb-switch.git
 cd cb-switch
-.\install.ps1 -InstallAutoSignin   # 不需要自动签到则去掉该参数
+.\install.ps1   # 新装默认开启签到，可加 -SigninMode off 关闭
 ```
 
 > 依赖：Windows 10/11、官方 CodeBuddy CLI、Node.js ≥ 18（余额查询、自动签到与告警需要 Python 3.10+）；`cb_tray.exe` 基于系统自带 .NET Framework 4.x，无需额外装 SDK。
@@ -41,7 +41,7 @@ cd cb-switch
 
 ## 核心特性
 
-- **安全隔离切号**：原子写盘 + 硬防撞号（重复 `uid` / `boundUid` 校验）+ `S` 一键诊断 + 直启 `codebuddy` 零 stdout 污染。
+- **安全隔离切号**：原子写盘 + 硬防撞号（重复 `uid` / `boundUid` 校验）+ 分层健康检查 + 直启 `codebuddy` 零 stdout 污染。
 - **极简纸感托盘**：浅/深色自动跟随 Win11、切换确认后更新当前账号、右键直切与自启开关；强制软件渲染，**不加载 GPU 驱动**，闲置极低内存。
 - **可选签到告警**：`watch` 操作只读取本地日志和余额缓存，掉线（401）/ 低余额 / 漏签弹 Windows Toast。
 
@@ -50,18 +50,22 @@ cd cb-switch
 点击托盘里的「终端」或运行 `cbpick`。用 ↑↓ 选择，Enter 确认，Tab 换区。Esc 返回，在账号页按 Esc 退出。普通字母仅在输入框内生效。
 
 - **账号**　✓ 标记默认账号。选中其他账号按 Enter 即可切换，已有会话保持原账号。
-- **管理**　在账号页选中目标后按 Tab，可改名、排序、修复登录、添加、隐藏或恢复账号。也可刷新余额或用默认账号启动 CodeBuddy。
-- **项目**　新建绑定，或选中已有项目按 Enter 更换账号、解除绑定。
-- **设置**　按 Enter 展开选项，↑↓ 选择，Enter 保存，Esc 取消。
-- **诊断**　按 Enter 运行检查，在结果页按 Esc 直接回到账号页。
+- **账号页下方**　可刷新余额、打开账号管理或用默认账号启动 CodeBuddy。改名、排序、登录修复、添加、隐藏和恢复都在账号管理中。
+- **设置**　首项是自动签到，下面可调整主题、刷新间隔、低余额提醒和本地通知。
+- **设置 → 健康检查**　先看登录、签到与余额状态。按 Enter 再查看路径、UID 提示、进程与日志，自动模式下还会在线验证登录。
+- **设置 → 项目绑定**　例如让工作目录自动使用 work，个人目录自动使用 personal。只使用全局默认账号时可以跳过。
 
 从绑定目录或其子目录启动 `codebuddy` 时使用对应账号。嵌套项目优先匹配最近的目录。映射保存在本机 `profiles.json`，全局默认账号保持原样。若绑定账号已隐藏，启动会提示解除或修改绑定。已有会话保持原身份。
 
 主题默认跟随系统。自动刷新只在自动联动模式打开托盘时检查，默认间隔 5 分钟。通知开关控制本工具的签到与余额提醒。签到模式只控制已有联动，初次安装签到组件与注册任务仍使用安装向导。
 
-## 联动自动签到（可选）
+## 自动签到
 
-安装向导默认关闭联动。勾选后自动安装并启用签到。自定义目录请在 `bin/config.json` 中保留已有配置，设置 `autoSigninDir` 为上游绝对路径。可选的 `signinMode` 有三档。
+首次安装默认开启，可在安装向导取消勾选。需要 Python 3.10+（含 pythonw）和网络。成功配置后，请先通过 CB Switch 登录账号。组件使用本地登录凭据快照执行在线查询，在 Windows 用户登录状态下每日 00:05 签到，并注册定期轮询和本地告警任务。配置成功不代表当天已经签到。
+
+升级保留原选择。缺少依赖、下载失败或同名任务冲突时，切号仍可用。按安装提示排查后，重新运行向导并选择安装或修复自动签到。独立安装的同名任务不会被覆盖。
+
+自定义目录请在 `bin/config.json` 中保留已有配置，设置 `autoSigninDir` 为上游绝对路径。可选的 `signinMode` 有三档。
 
 | 模式 | 行为 |
 |---|---|
@@ -69,7 +73,7 @@ cd cb-switch
 | `read` | 只读已有清单、签到日志和余额缓存，无绑定、网络刷新或定时任务执行 |
 | `auto` | 允许同步签到快照、在线查询余额和计划任务 |
 
-在已有的 `bin/config.json` 中修改 `signinMode` 即可切换模式。需要同时调整计划任务时，在安装目录运行 `.\install.ps1 -SigninMode read -NoPath -NoAutostart -NoShortcut -NoLaunch`，可将 `read` 换为 `off` 或 `auto`。升级旧版时请明确选择，未配置模式的旧清单默认关闭联动。设置变更后重启托盘和终端。独立安装的上游任务仍由原工具管理，CB Switch 会保留它们。
+在已有的 `bin/config.json` 中修改 `signinMode` 即可切换模式。需要同时调整计划任务时，在安装目录运行 `.\install.ps1 -SigninMode read -NoPath -NoAutostart -NoShortcut -NoLaunch`，可将 `read` 换为 `off` 或 `auto`。旧清单未配置模式时保持关闭。设置变更后重启托盘和终端。独立安装的上游任务仍由原工具管理，CB Switch 会保留它们。
 
 切号只影响新启动的 CLI。账号清单更新时保留上一版 `profiles.json.bak`，如有损坏请先关闭相关进程，保留损坏文件再从备份恢复。请勿同时运行两个版本管理同一个账号目录。
 
@@ -83,4 +87,4 @@ cd cb-switch
 
 ## 本地诊断
 
-在安装目录运行 `node bin/buddy.cjs doctor` 检查官方入口。找不到时请在 `bin/config.json` 指定 `codebuddyEntry` 为官方 Node 入口脚本的绝对路径，再运行安装程序。发现撞号或身份不符时，在终端选中目标账号，按 Tab 进入「管理」并选择「登录修复」，修复不会切换默认账号。
+在安装目录运行 `node bin/buddy.cjs doctor` 检查官方入口。找不到时请在 `bin/config.json` 指定 `codebuddyEntry` 为官方 Node 入口脚本的绝对路径，再运行安装程序。发现撞号或身份不符时，在账号页打开「账号管理 → 登录修复」并选择目标账号，修复不会切换默认账号。

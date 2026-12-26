@@ -13,10 +13,6 @@ try {
     $cfg = "$root\bin\config.json"
     $profiles = "$root\profiles.json"
     $original = (Get-FileHash -LiteralPath $profiles).Hash
-    if ($Online) {
-        & "$root\install.ps1" @flags -InstallAutoSignin
-        if (!(Test-Path -LiteralPath "$root\workbuddy-auto-signin\signin.py")) { throw 'Missing verified upstream' }
-    }
     & "$root\install.ps1" @flags -SigninMode read
     if ((Get-Content -LiteralPath $cfg -Raw | ConvertFrom-Json).signinMode -ne 'read') { throw 'Mode transition failed' }
     if ((Get-FileHash -LiteralPath $profiles).Hash -ne $original) { throw 'Profile overwritten' }
@@ -39,10 +35,41 @@ try {
     }
     function Unregister-ScheduledTask { param($TaskName) $fakeTasks.Remove($TaskName) }
     . "$root\tasks.ps1"
+    $blocked=$false
+    try { Set-CBSwitchTasks -BinDir "$root\bin" -Pythonw 'fake.exe' -Enable $true }
+    catch { if ($_.Exception.Message -notlike 'Independent task*') { throw }; $blocked=$true }
+    if (!$blocked -or $fakeTasks.Count -ne 1) { throw 'Task collision was not blocked' }
+    Set-CBSwitchTasks -BinDir "$root\bin" -Enable $false
+    if ($fakeTasks.Count -ne 1 -or $fakeTasks.WorkBuddyAutoSignin.Actions.Arguments -ne 'external') { throw 'Independent task changed' }
+    $fakeTasks.Clear()
     Set-CBSwitchTasks -BinDir "$root\bin" -Pythonw 'fake.exe' -Enable $true
     if ($fakeTasks.Count -ne 3) { throw 'Registration failed' }
     Set-CBSwitchTasks -BinDir "$root\bin" -Enable $false
-    if ($fakeTasks.Count -ne 1 -or $fakeTasks.WorkBuddyAutoSignin.Actions.Arguments -ne 'external') { throw 'Independent task changed' }
+    if ($fakeTasks.Count) { throw 'Cleanup failed' }
+
+    function Test-FreshSetup {
+        param($Folder,[switch]$Skip)
+        $dest=Join-Path $root ('case-'+$Folder)
+        New-Item -ItemType Directory -Path $dest | Out-Null
+        Copy-Item -LiteralPath "$repo\dist\bin" -Destination $dest -Recurse
+        $argsSetup=@{NoPath=$true;NoShortcut=$true;NoLaunch=$true;NoAutostart=$true;InstallDir=$dest;ReportSignin=$true}
+        if ($Skip) { $argsSetup.SigninMode='off' }
+        & "$root\install.ps1" @argsSetup
+        $file=Join-Path $dest 'bin\config.json'
+        if ($Skip) {
+            if ($LASTEXITCODE -ne 0 -or $fakeTasks.Count -or (Get-Content $file -Raw | ConvertFrom-Json).signinMode -ne 'off') { throw 'Opt-out failed' }
+            $argsSetup.Remove('SigninMode')
+            & "$root\install.ps1" @argsSetup
+            if ($LASTEXITCODE -ne 0 -or $fakeTasks.Count -or (Get-Content $file -Raw | ConvertFrom-Json).signinMode -ne 'off') { throw 'Upgrade changed opt-out' }
+        } elseif ($Folder -eq 'default') {
+            if ($LASTEXITCODE -ne 11 -or $fakeTasks.Count -ne 3 -or (Get-Content $file -Raw | ConvertFrom-Json).signinMode -ne 'auto') { throw 'Default sign-in failed' }
+            $fakeTasks.Clear()
+        } elseif ($LASTEXITCODE -ne 10 -or $fakeTasks.Count -or (Test-Path $file) -or !(Test-Path "$dest\profiles.json")) { throw 'Failed download should keep core only' }
+    }
+    Test-FreshSetup 'skip' -Skip
+    if ($Online) { Test-FreshSetup 'default' }
+    function Invoke-WebRequest { throw 'Simulated offline failure' }
+    Test-FreshSetup 'offline'
     Write-Host 'PASS packaged upgrade, damaged config and mocked task ownership'
 } finally {
     if ((Test-Path -LiteralPath $root) -and [IO.Path]::GetFullPath($root).StartsWith($temp+'cb-install-test-')) {

@@ -13,19 +13,27 @@ function Set-CBSwitchTasks {
         $settings = New-ScheduledTaskSettingsSet -Hidden -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
     }
     $existing = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop)
-    foreach ($job in $jobs) {
+    # Check all names before registering anything. Leave independently managed tasks alone.
+    $plan = foreach ($job in $jobs) {
         $name = $job.Name
         $argument = '"' + $launcher + '" ' + $job.Action
         $task = $existing | Where-Object { $_.TaskName -eq $name }
         $owned = $task -and $task.Actions.Count -eq 1 -and ($task.Actions.Arguments -eq $argument -or
             ($name -eq 'CBSwitchAlertWatch' -and $task.Actions.Arguments -eq ('"' + $launcher + '"')))
         if ($task -and !$owned) {
+            if ($Enable) { throw "Independent task already exists: $name" }
             Write-Warning "Preserving independent task $name."
             continue
         }
+        [PSCustomObject]@{Name=$name; Argument=$argument; Owned=[bool]$owned; Times=$job.Times}
+    }
+    foreach ($entry in $plan) {
+        $name = $entry.Name
+        $argument = $entry.Argument
+        $owned = $entry.Owned
         if ($Enable) {
             $action = New-ScheduledTaskAction -Execute $Pythonw -Argument $argument
-            $triggers = foreach ($time in $job.Times) { New-ScheduledTaskTrigger -Daily -At $time }
+            $triggers = foreach ($time in $entry.Times) { New-ScheduledTaskTrigger -Daily -At $time }
             Register-ScheduledTask -TaskName $name -TaskPath '\' -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Force:$owned -ErrorAction Stop | Out-Null
         } elseif ($owned) {
             Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false -ErrorAction Stop

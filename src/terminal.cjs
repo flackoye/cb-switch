@@ -1,13 +1,14 @@
 'use strict';
 const path = require('node:path');
 const { screen } = require('./screen.cjs');
-const tabs = ['账号','管理','项目','设置','诊断'];
+const tabs = ['账号','设置'];
 const settings = [
+  ['signinMode','自动签到',['off','read','auto'],['关闭','只读','自动'], '自动模式每日 00:05 签到。首次启用或修复定时任务请运行安装向导。'],
   ['theme','托盘主题',['system','light','dark'],['跟随系统','浅色','深色'],'调整托盘外观，终端沿用你的配色'],
   ['refreshMinutes','余额刷新间隔',[1,5,10,15,30,60],null,'打开托盘时检查缓存，间隔范围为 1 至 1440 分钟'],
   ['threshold','低余额提醒',[5,10,20,50,100],null,'余额低于此值时标黄，支持大于零的小数'],
   ['notifications','本地通知',[true,false],['开启','关闭'],'控制本机通知'],
-  ['signinMode','签到联动',['off','read','auto'],['关闭','只读','自动'], '只读仅查看本地记录，自动模式需要已安装的签到组件']
+
 ];
 function choices([key,,values,labels],current) {
   const list = [...values];
@@ -83,8 +84,12 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       const saved=options.findIndex(o=>o.value===app.prefs[key]);
       return {cells:[label,options[saved].label],tones:[null,'mint'],detail,options,saved};
     });
+    items.push(item('健康检查','查看默认账号、签到和余额的状态，按需展开技术详情'),
+      item('项目绑定','高级选项 · 从指定文件夹启动时自动使用对应账号，不改变默认账号'));
     const a=await home(items,{head:['偏好设置','当前值'],widths:w=>[Math.min(26,Math.floor(w*.48))]});
     if (!a) return;
+    if (a.index===settings.length) return diagnostics();
+    if (a.index===settings.length+1) return projects();
     const [key,label,,,help]=settings[a.index];
     const {options,saved}=items[a.index];
     const selected=await pick(label,options.map((o,i)=>item(o.label+(i===saved?'   ✓':''),help,i===saved?'green':null)),saved);
@@ -103,7 +108,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
   }
   async function home(items,opts={}) {
     const hint=tab ? 'Esc 返回    ↑↓ 选择    Enter 打开    Tab 分区' :
-      'Esc 退出    ↑↓ 选择    Enter 切换    Tab 分区';
+      'Esc 退出    ↑↓ 选择    Enter 确认    Tab 设置';
     const a=await choose({tabs,tab,items,hint,...opts},cursor[tab]);
     navigating=!a || a.key==='tab';
     if (!a) { if (!tab) throw quit; tab=0; notice=''; return; }
@@ -123,7 +128,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       return {cells:[p ? p.name+(p.hidden?' (隐藏)':''):'不可用',r.dir],tones:[null,'muted'],detail:r.dir};
     });
     items.push(item('＋ 新建绑定','选择文件夹和账号，仅影响新开的 CLI','mint'));
-    const a=await home(items,{head:['绑定账号','项目文件夹'],widths:w=>[Math.min(24,Math.floor(w*.38))]});
+    const a=await choose({title:'项目绑定',items,head:['绑定账号','项目文件夹'],widths:w=>[Math.min(24,Math.floor(w*.38))]});
     if (!a) return;
     const rule=rules[a.index];
     let dir=rule?.dir;
@@ -187,11 +192,24 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       return {cells:[p.name+(p.active?'  ✓':''),health,sign],
         tones:[p.active?'mint':null,p.severity==='error'?'red':p.low || p.stale?'amber':'green',
           p.signinError?'red':p.todaySigned?'green':'muted'],
-        detail:p.name+'  ·  '+(p.active?'当前默认':'Enter 设为默认')+'  ·  '+health+'  ·  '+sign};
+        detail:p.blockedReason ? health+' · 在「账号管理」中选择登录修复' :
+          p.active ? '当前默认账号 · 切换只影响新会话' : 'Enter 将 '+p.name+' 设为默认账号'};
     });
+    items.push(item('刷新余额','重新读取所有账号的余额'),item('账号管理','添加、改名、排序、登录修复、隐藏或恢复'),
+      item('启动 CodeBuddy','使用默认账号 '+data.current.name));
     const a=await home(items,{head:['账号  ✓ 默认','余额 / 状态','今日签到'],
       widths:w=>[Math.min(27,Math.floor(w*.32)),Math.min(23,Math.floor(w*.31))]});
     if (!a) return;
+    if (a.index>=visible.length) {
+      const action=a.index-visible.length;
+      cursor[0]=visible.findIndex(x=>x.id===db.active);
+      guard();
+      if (action===1) return manage();
+      if (action===2) return launch(data.current,false);
+      ui.show({...base,title:'刷新余额',items:[],notice:'正在读取余额…',hint:''});
+      forced=true;
+      return;
+    }
     const p=visible[a.index];
     if (p.id===db.active) { navigating=true; return; }
     guard();
@@ -201,28 +219,22 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     notice='✓ 默认账号  ·  '+p.name+'    '+(warnings.join('  ') || '已有会话保持原账号');
   }
   async function manage() {
-    const {db,visible,current}=data;
-    const index=Math.min(cursor[0],visible.length-1);
-    const p=visible[index];
+    const {db,visible}=data;
     const actions=[
-      ['refresh','刷新余额','重新读取可用的余额数据'],
-      ['launch','启动 CodeBuddy','使用默认账号 '+current.name],
-      ['rename','修改备注',p.name],['move','调整顺序',p.name],
-      ['login','登录修复','修复 '+p.name+'，保持默认账号不变'],
-      ['add','添加账号','添加后设为默认'],['restore','恢复账号','从隐藏列表选择'],
-      ['hide','隐藏账号','隐藏 '+p.name+'，保留本地数据']
+      ['add','添加账号','添加后设为默认'],['rename','修改备注','保留登录状态和原目录'],
+      ['move','调整顺序','同步调整托盘顺序'],['login','登录修复','保持默认账号不变'],
+      ['restore','恢复账号','从隐藏列表选择'],['hide','隐藏账号','保留本地数据']
     ];
-    const a=await home(actions.map(([,label,help])=>item(label,help)),{head:['管理  ·  '+p.name]});
-    if (!a) return;
-    const key=actions[a.index][0];
-    guard();
-    if (key==='refresh') {
-      ui.show({...base,title:'刷新余额',items:[],notice:'正在读取余额…',hint:''});
-      forced=true;
-      tab=0;
-      return;
+    const action=await pick('账号管理',actions.map(([,label,help])=>item(label,help)));
+    if (action===undefined) return;
+    const [key,label]=actions[action];
+    let index, p;
+    if (key!=='add' && key!=='restore') {
+      index=await pick(label,visible.map(x=>item(x.name,x.id===db.active?'当前默认账号':label+' · '+x.name)),cursor[0]);
+      if (index===undefined) return;
+      p=visible[index];
     }
-    if (key==='launch') return launch(current,false);
+    guard();
     if (key==='rename') return rename(p);
     if (key==='move') {
       const i=await pick('移动 '+p.name+' 到',visible.map((x,j)=>item((j+1)+'   '+x.name+(x===p?'  ✓':''),'同步调整托盘顺序')),index);
@@ -254,14 +266,31 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       cursor[0]=added.profiles.filter(x=>!x.hidden).findIndex(x=>x.id===added.active);
       notice='✓ 默认账号  ·  '+name;
     }
-    tab=0;
-    cursor[1]=0;
   }
   async function diagnostics() {
-    const items=[item('运行诊断','检查默认账号、进程与路径，按配置探活凭据')];
+    const row=data.snapshot.profiles.find(p=>p.active);
+    const env=app.doctor();
+    const auto=app.prefs.signinMode==='auto';
+    const issues=[];
+    if (!env.ok) issues.push('检查 CodeBuddy 安装');
+    if (row.blockedReason || !row.loggedIn) issues.push('在账号管理中修复登录');
+    if (auto && !env.signinAvailable) issues.push('重新运行安装向导修复签到');
+    else if (row.signinError) issues.push('检查签到记录');
+    if (data.snapshot.error || row.balanceError) issues.push('刷新余额后重试');
+    const summary=issues.length ? '需要检查' : '本地检查正常';
+    const items=[
+      item('默认账号   '+row.name+' · '+(row.blockedReason ? app.health(row) : row.loggedIn?'已登录':'未登录'),
+        issues[0] || '现有会话保持原账号'),
+      item('签到       '+(auto && !env.signinAvailable?'缺少组件':app.signin(row)),
+        auto?'定时任务需由安装向导配置':'可在设置中调整自动签到模式'),
+      item('余额       '+(row.balanceOk?row.balance+(row.stale?'（缓存）':' 积分'):'暂无可用数据'),
+        row.low?'余额偏低，建议切换账号':'账号页可手动刷新余额'),
+    ];
     for (const x of app.activities(data)) items.push(item(x.title+'  +'+x.reward,x.accounts.join(', ')));
-    const a=await home(items);
-    if (!a || a.index) return;
+    items.push(item('查看技术详情 ›','检查进程、登录信息、路径与日志。自动模式还会在线验证登录状态。','mint'));
+    const a=await choose({title:'健康检查  ·  '+summary,items,
+      hint:'Esc 返回账号    ↑↓ 浏览    Enter 技术详情'});
+    if (!a) {tab=0;navigating=true;return;}
     guard();
     const lines=[];
     ui.show({...base,title:'诊断',items:[],notice:'正在检查默认账号和进程…',hint:''});
@@ -275,7 +304,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
         }
       } else lines.push(...t.split('\n').filter(Boolean));
     });
-    await choose({title:'诊断结果  ·  '+data.current.name,items:lines.map(t=>item(t.trim(),t)),
+    await choose({title:'技术详情  ·  '+data.current.name,items:lines.map(t=>item(t.trim(),t)),
       readOnly:true,hint:'Esc 返回账号    ↑↓ 浏览'});
     tab=0;
     navigating=true;
@@ -289,7 +318,8 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
         receivedKey=false;
         if (!notice) notice=data.snapshot.error;
         if (direct==='rename') await rename(data.visible.find(p=>p.id===id));
-        else await [accounts,manage,projects,preferences,diagnostics][tab]();
+        else if (direct==='manage') await manage();
+        else await [accounts,preferences][tab]();
       } catch (e) {
         if (e===quit) return;
         // A broken view cannot recover by redrawing without input.

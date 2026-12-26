@@ -107,3 +107,76 @@ test('successful check-in and a subsequent error are both preserved',()=>{
   assert.ok(item.todaySigned && item.needsAttention);
   assert.equal(parseSigninLogText(text,'2026-01-02').work.todaySigned,false);
 });
+
+test('read mode consumes existing check-in data without binding or invoking Python',t=>{
+  const {app,base,write,login,run}=fixture(t,{signinMode:'read'});
+  const dir=path.join(base,'workbuddy-auto-signin');
+  write(path.join(dir,'accounts','accounts.json'),{accounts:[{uid:'u',name:'work'}]});
+  fs.writeFileSync(path.join(dir,'signin.py'),"open('called','w').close()");
+  const day=require('../src/files.cjs').formatLocalDate(Date.now());
+  fs.writeFileSync(path.join(dir,'signin.log'),'['+day+' 00:10:00] {"account":"work","result":"CLAIMED","remaining_credits":54}');
+  login('a','u');
+  const res=run(['status-json','--refresh']);
+  const payload=JSON.parse(res.stdout);
+  assert.equal(payload.signed,1);
+  assert.equal(payload.total,54);
+  assert.equal(payload.profiles[0].severity,'ok');
+  assert.equal(run(['run','-p','fake']).status,0);
+  assert.ok(!fs.existsSync(path.join(dir,'called')));
+  assert.ok(!fs.existsSync(app.balanceCacheFile));
+});
+
+test('auto mode binds a fake identity and preserves last balance only for network errors',t=>{
+  const {app,base,bin,write,login,run}=fixture(t,{signinMode:'auto'});
+  const dir=path.join(base,'workbuddy-auto-signin');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir,'signin.py'),"import sys\nopen('called','w').write(sys.argv[1])\nprint('{\"result\":\"BOUND\"}')");
+  login('a','u');
+  const launch=run(['run','-p','fake']);
+  assert.equal(launch.status,0,launch.stderr);
+  assert.equal(fs.readFileSync(path.join(dir,'called'),'utf8'),'bind');
+  write(app.balanceCacheFile,{ts:12345,accounts:[{uid:'u',name:'a',ok:true,remaining:17}]});
+  for (const status of ['network','auth_rejected']) {
+    const response={registry_ok:true,accounts:[{uid:'u',name:'a',ok:false,status}]};
+    fs.writeFileSync(path.join(bin,'cb_balance.py'),"print('"+JSON.stringify(response)+"')");
+    const payload=JSON.parse(run(['status-json','--refresh']).stdout);
+    assert.equal(payload.total,status==='network'?17:null);
+    assert.equal(payload.profiles[0].sampledAt,status==='network'?12345:0);
+    assert.equal(payload.profiles[0].severity,status==='network'?'warning':'error');
+  }
+});
+
+test('malformed profile list is not overwritten; no profile identifiers leak in status',t=>{
+  const {app,login,run}=fixture(t);
+  login('a','PRIVATE_TEST_UID');
+  const res=run(['status-json','--cached']);
+  assert.equal(JSON.parse(res.stdout).profiles[0].severity,'ok');
+  assert.ok(!res.stdout.includes('PRIVATE_TEST_UID'));
+  fs.writeFileSync(app.profilesFile,'{');
+  assert.equal(JSON.parse(run(['set-active','a']).stdout).ok,false);
+  assert.equal(fs.readFileSync(app.profilesFile,'utf8'),'{');
+});
+
+test('scheduled launcher only runs upstream when explicitly enabled', t=>{
+  const {base,bin,env,write}=fixture(t);
+  const script=path.join(bin,'cb_watch.pyw');
+  const marker=path.join(base,'record.txt');
+  fs.copyFileSync(path.join(path.dirname(source),'cb_watch.pyw'),script);
+  fs.writeFileSync(path.join(base,'signin.py'),"import sys\nopen('record.txt','w').write(sys.argv[1])");
+  for (const mode of ['off','read','auto']) {
+    write(path.join(bin,'config.json'),{signinMode:mode,autoSigninDir:base});
+    const child=cp.spawnSync('python',[script,'silent-poll'],{cwd:base,env,timeout:5000});
+    assert.equal(child.status,0);
+    assert.equal(fs.existsSync(marker),mode==='auto');
+  }
+  assert.equal(fs.readFileSync(marker,'utf8'),'silent-poll');
+});
+
+test('invalid config blocks updates and doctor reports failure', t=>{
+  const {bin,run,app}=fixture(t);
+  const b=app.add('B').active;
+  fs.writeFileSync(path.join(bin,'config.json'),'{');
+  assert.equal(JSON.parse(run(['doctor']).stdout).configValid,false);
+  assert.equal(JSON.parse(run(['set-active','a']).stdout).ok,false);
+  assert.equal(app.load().active,b);
+});

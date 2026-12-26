@@ -1,29 +1,42 @@
 # -*- coding: utf-8 -*-
-"""无窗口调用 `node buddy.cjs watch`：纯本地读取 signin.log 与缓存做异常/低余额告警，零额外网络请求。"""
+"""Run local watch or an explicitly enabled upstream action without a console."""
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 
-def find_node():
+def find_node(cfg):
     env_node = os.environ.get("CB_NODE_EXE")
     if env_node and Path(env_node).is_file():
         return env_node
-    cfg_path = Path(__file__).with_name("config.json")
-    try:
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        if cfg.get("nodeExe") and Path(cfg["nodeExe"]).is_file():
-            return cfg["nodeExe"]
-    except Exception:
-        pass
+    if cfg.get("nodeExe") and Path(cfg["nodeExe"]).is_file():
+        return cfg["nodeExe"]
     return shutil.which("node") or "node"
 
 
 def main():
-    script = Path(__file__).with_name("buddy.cjs")
-    cmd = [find_node(), str(script), "watch"]
+    base = Path(__file__).resolve().parent
+    config = base / 'config.json'
+    if not config.exists():
+        return 0
+    cfg = json.loads(config.read_text(encoding='utf-8-sig'))
+    if cfg.get('signinMode') != 'auto':
+        return 0
+    action = sys.argv[1] if len(sys.argv) > 1 else 'watch'
+    if action in ('silent', 'silent-poll'):
+        folder = os.environ.get('CB_AUTO_SIGNIN_DIR') or cfg.get('autoSigninDir')
+        if not folder:
+            return 1
+        script = Path(folder).resolve() / 'signin.py'
+        return subprocess.run([sys.executable, str(script), action], cwd=script.parent,
+                              timeout=540, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).returncode
+    if action != 'watch':
+        return 2
+    script = base / 'buddy.cjs'
+    cmd = [find_node(cfg), str(script), "watch"]
     return subprocess.run(
         cmd,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

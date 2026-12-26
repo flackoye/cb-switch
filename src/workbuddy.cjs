@@ -1,0 +1,471 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const cp = require('node:child_process');
+const { formatLocalDate, formatLocalTime, atomicWriteJson, uidHint } = require('./files.cjs');
+const { ACCOUNT_NAME_RE, RESERVED_ACCOUNT_NAMES, identityReason } = require('./identity.cjs');
+const { parseSigninLogText, evaluateWatchAlerts, computeLowBalanceState } = require('./signin-log.cjs');
+
+const BALANCE_CACHE_TTL_MS = 30_000;
+const MTIME_EPSILON_MS = 1500;
+
+function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAuth }) {
+  const enabled = mode !== 'off';
+  const defaultAutoDir = path.join(path.dirname(root), 'workbuddy-auto-signin');
+  const autoDir = opts.autoDir || process.env.CB_AUTO_SIGNIN_DIR || fileCfg.autoSigninDir || defaultAutoDir;
+  const signinPy = path.join(autoDir, 'signin.py');
+  const autoAccountsDir = path.join(autoDir, 'accounts');
+  const autoRegistryFile = path.join(autoAccountsDir, 'accounts.json');
+  const signinLogFile = path.join(autoDir, 'signin.log');
+  const balanceHelper = opts.balanceHelper || path.join(binDir, 'cb_balance.py');
+  const toastScript = opts.toastScript || path.join(binDir, 'cb_toast.ps1');
+  const alertStateFile = opts.alertStateFile || path.join(binDir, 'balance-alert-state.json');
+  const watchStateFile = opts.watchStateFile || path.join(binDir, 'alert-watch-state.json');
+  const balanceCacheFile = opts.balanceCacheFile || path.join(binDir, 'balance-cache.json');
+  let cachedPython = null;
+  function pythonExe() {
+    if (cachedPython) return cachedPython;
+    const candidates = [
+      process.env.CB_PYTHON_EXE,
+      fileCfg.pythonExe,
+      'C:/Python314/python.exe',
+      'C:/Python313/python.exe',
+      'C:/Python312/python.exe',
+    ].filter(Boolean);
+    for (const p of candidates) {
+      if (fs.existsSync(p)) {
+        cachedPython = p;
+        return p;
+      }
+    }
+    try {
+      const r = cp.spawnSync('where.exe', ['python'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      const lines = (r.stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const real = lines.find(l => !/\\WindowsApps\\/i.test(l) && fs.existsSync(l));
+      if (real) {
+        cachedPython = real;
+        return real;
+      }
+    } catch (e) {
+      log('WARN', `where.exe python failed: ${e.message}`);
+    }
+    cachedPython = 'python';
+    return cachedPython;
+  }
+
+  function loadAutoRegistry() {
+    if (!enabled) return { active: null, accounts: [] };
+    try {
+      const d = JSON.parse(fs.readFileSync(autoRegistryFile, 'utf8'));
+      const list = Array.isArray(d.accounts) ? d.accounts : [];
+      return {
+        active: d.active || null,
+        accounts: list.map(a => {
+          const credPath = a.credential ? path.join(autoAccountsDir, a.credential) : null;
+          let credMtimeMs = 0;
+          let exists = false;
+          if (credPath) {
+            try {
+              credMtimeMs = fs.statSync(credPath).mtimeMs;
+              exists = true;
+            } catch {}
+          }
+          return {
+            name: String(a.name || ''),
+            uid: String(a.uid || ''),
+            credential: a.credential || '',
+            credPath,
+            credMtimeMs,
+            exists,
+            last_run_at: String(a.last_run_at || ''),
+            last_result: String(a.last_result || ''),
+          };
+        }),
+      };
+    } catch (e) {
+      return { active: null, accounts: [], error: e.message };
+    }
+  }
+
+  function runBind(name, from, force) {
+    try {
+      const args = [signinPy, 'bind', name, '--from', from];
+      if (force) args.push('--force');
+      const r = cp.spawnSync(pythonExe(), args, { cwd: autoDir, encoding: 'utf8', timeout: 30_000, windowsHide: true });
+      if (r.error || r.status !== 0) return { ok: false, msg: r.error ? r.error.message : '绑定进程异常退出' };
+      const lines = (r.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+      let obj = null;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        try { obj = JSON.parse(lines[i]); break; } catch {}
+      }
+      if (obj && obj.result === 'BOUND') return { ok: true, obj };
+      const msg = obj ? (obj.report || obj.result || '绑定失败') : '绑定失败';
+      return { ok: false, msg };
+    } catch (e) {
+      return { ok: false, msg: e.message };
+    }
+  }
+
+  function ensureAutoSignin(p, authInput, conflictWith, regInput, options = {}) {
+    const auth = authInput || readProfileAuth(p.id);
+    const reason = identityReason(p, auth, conflictWith);
+    const reg = regInput || loadAutoRegistry();
+    const allowBind = mode === 'auto' && options.allowBind !== false;
+    const allowUidChange = options.allowUidChange === true;
+
+    if (p.hidden) {
+      return { loggedIn: auth.ok, linked: false, error: null, created: false, changed: false, uid: auth.uid || '', nickname: auth.nickname || '', skipped: 'hidden' };
+    }
+    const offline = !enabled || (mode === 'auto' && !fs.existsSync(signinPy));
+
+    const byBoundUid = p.boundUid ? reg.accounts.find(a => a.uid && a.uid === p.boundUid) : null;
+    const byUid = auth.ok && reg.accounts.find(a => a.uid === auth.uid);
+
+    if (!auth.ok) {
+      const ref = byBoundUid;
+      return {
+        loggedIn: false,
+        linked: !!ref,
+        name: ref ? ref.name : '',
+        uid: ref ? ref.uid : '',
+        nickname: '',
+        created: false,
+        changed: false,
+        error: auth.error || null,
+        lastResult: ref ? ref.last_result : '',
+        lastRunAt: ref ? ref.last_run_at : '',
+        logoutMarker: auth.logoutMarker,
+        logoutReason: auth.logoutReason,
+      };
+    }
+
+    if (reason === 'duplicate_uid') {
+      const msg = `与「${conflictWith.join('、')}」登录了同一账号（uid ${uidHint(auth.uid)}），已阻止覆盖签到快照`;
+      log('WARN', `Duplicate UID blocked for profile=${p.name} uid=${uidHint(auth.uid)} conflicts=${conflictWith.join(',')}`);
+      return {
+        loggedIn: true,
+        uid: auth.uid,
+        nickname: auth.nickname,
+        linked: !!(byUid),
+        name: (byUid || {}).name || '',
+        created: false,
+        changed: false,
+        blockedReason: 'duplicate_uid',
+        conflictWith,
+        error: msg,
+      };
+    }
+
+    if (reason === 'logged_out') {
+      const msg = `检测到登出标记（${auth.logoutReason || 'logged-out'}），已阻止同步`;
+      return {
+        loggedIn: false,
+        uid: auth.uid,
+        nickname: auth.nickname,
+        linked: !!(byUid),
+        name: (byUid || {}).name || '',
+        created: false,
+        changed: false,
+        blockedReason: 'logged_out',
+        logoutMarker: true,
+        logoutReason: auth.logoutReason,
+        error: msg,
+      };
+    }
+
+    if (reason === 'expired') {
+      const expStr = formatLocalTime(auth.expiresAt).slice(0, 16);
+      const ref = byUid;
+      return {
+        loggedIn: true,
+        expired: true,
+        uid: auth.uid,
+        nickname: auth.nickname,
+        linked: !!ref,
+        name: ref ? ref.name : '',
+        created: false,
+        changed: false,
+        blockedReason: 'expired',
+        error: `本地凭据已过期（${expStr}），请重新 /login`,
+        lastResult: ref ? ref.last_result : '',
+        lastRunAt: ref ? ref.last_run_at : '',
+      };
+    }
+
+    if (reason === 'uid_mismatch') {
+      const msg = `当前登录账号（${auth.nickname} / ${uidHint(auth.uid)}）与原绑定（${uidHint(p.boundUid)}）不符，已暂停自动同步`;
+      log('WARN', `UID mismatch for profile=${p.name}: expected=${uidHint(p.boundUid)} actual=${uidHint(auth.uid)}`);
+      return {
+        loggedIn: true,
+        uid: auth.uid,
+        nickname: auth.nickname,
+        expectedUid: p.boundUid,
+        linked: !!byBoundUid,
+        name: byBoundUid ? byBoundUid.name : '',
+        created: false,
+        changed: false,
+        blockedReason: 'uid_mismatch',
+        error: msg,
+      };
+    }
+
+    if (offline) return { loggedIn: true, linked: false, uid: auth.uid, nickname: auth.nickname,
+      skipped: enabled ? 'missing' : 'disabled', error: enabled ? '缺少签到组件' : null };
+    if (reg.error && fs.existsSync(autoRegistryFile)) {
+      return { loggedIn: true, linked: false, uid: auth.uid, error: '签到清单无法读取，已暂停同步' };
+    }
+    const binding = byUid;
+    if (binding) {
+      let changed = false;
+      let error = null;
+      if (mode === 'auto' && auth.mtimeMs > binding.credMtimeMs + MTIME_EPSILON_MS) {
+        if (!allowBind) {
+          return {
+            loggedIn: true,
+            uid: auth.uid,
+            nickname: auth.nickname,
+            linked: true,
+            name: binding.name,
+            needsSync: true,
+            changed: false,
+            created: false,
+            error: null,
+            lastResult: binding.last_result,
+            lastRunAt: binding.last_run_at,
+          };
+        }
+        const r = runBind(binding.name, auth.path, true);
+        if (r.ok) {
+          changed = true;
+          log('INFO', `Synced auth snapshot for profile=${p.name} -> signin=${binding.name} uid=${uidHint(auth.uid)}`);
+        } else {
+          error = r.msg;
+          log('ERROR', `Sync bind failed for profile=${p.name} -> signin=${binding.name}: ${r.msg}`);
+        }
+      }
+      return {
+        loggedIn: true,
+        uid: auth.uid,
+        nickname: auth.nickname,
+        linked: true,
+        name: binding.name,
+        changed,
+        created: false,
+        error,
+        lastResult: binding.last_result,
+        lastRunAt: binding.last_run_at,
+      };
+    }
+
+    if (mode === 'read') return { loggedIn:true, uid:auth.uid, linked:false, skipped:'read' };
+
+    // 新 UID 首次绑定：先检查名字是否和另一个不同 UID 冲突
+    let bindName = String(p.name || '').trim();
+    if (!ACCOUNT_NAME_RE.test(bindName) || RESERVED_ACCOUNT_NAMES.has(bindName.toLowerCase())) {
+      bindName = `acct-${String(p.id).replace(/[^A-Za-z0-9]/g, '').slice(0, 8)}`;
+    }
+    const nameCollision = reg.accounts.find(a => a.name.toLowerCase() === bindName.toLowerCase() && a.uid && a.uid !== auth.uid);
+    if (nameCollision && !allowUidChange) {
+      const msg = `自动签到已有同名账号「${nameCollision.name}」（uid ${uidHint(nameCollision.uid)}），已阻止覆盖`;
+      log('WARN', `Name collision blocked for profile=${p.name}: existing=${nameCollision.name}`);
+      return { loggedIn: true, uid: auth.uid, nickname: auth.nickname, linked: false, name: bindName, created: false, changed: false, blockedReason: 'name_collision', error: msg };
+    }
+    if (!allowBind) {
+      return { loggedIn: true, uid: auth.uid, nickname: auth.nickname, linked: false, name: bindName, needsSync: true, created: false, changed: false, error: null };
+    }
+    const targetName = nameCollision ? nameCollision.name : bindName;
+    const r = runBind(targetName, auth.path, Boolean(nameCollision && allowUidChange));
+    if (r.ok) {
+      const boundName = (r.obj && r.obj.account) || targetName;
+      log('INFO', `Created signin binding for profile=${p.name} -> signin=${boundName} uid=${uidHint(auth.uid)}`);
+      return { loggedIn: true, uid: auth.uid, nickname: auth.nickname, linked: true, name: boundName, changed: true, created: true, error: null };
+    }
+    log('ERROR', `Initial bind failed for profile=${p.name}: ${r.msg}`);
+    return { loggedIn: true, uid: auth.uid, nickname: auth.nickname, linked: false, name: targetName, created: false, changed: false, error: r.msg };
+  }
+
+  function readBalanceCache() {
+    try {
+      const c = JSON.parse(fs.readFileSync(balanceCacheFile, 'utf8'));
+      if (c && Array.isArray(c.accounts) && Number(c.ts) > 0) return c;
+    } catch {}
+    return null;
+  }
+
+  function checkLowBalance(list, registryOk) {
+    const threshold = Number(process.env.CB_BALANCE_ALERT_THRESHOLD) > 0 ? Number(process.env.CB_BALANCE_ALERT_THRESHOLD) : 10;
+    let prev = {};
+    try { prev = JSON.parse(fs.readFileSync(alertStateFile, 'utf8')); } catch {}
+    const { next, alerts } = computeLowBalanceState(prev, list, threshold, registryOk, Date.now());
+    for (const a of alerts) {
+      log('WARN', `Low balance alert: account=${a.name} remaining=${a.remaining} threshold=${threshold}`);
+      showToast(`账号「${a.name}」剩余 ${a.remaining} 积分（低于 ${threshold}），请及时充值或切换账号。`, 'CB Switch 余额提醒');
+    }
+    try { atomicWriteJson(alertStateFile, next); } catch (e) { log('ERROR', `Save alert state failed: ${e.message}`); }
+  }
+
+  function showToast(message, title) {
+    try {
+      if (!fs.existsSync(toastScript)) return;
+      const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', toastScript, '-Message', message];
+      if (title) args.push('-Title', title);
+      const child = cp.spawn('powershell.exe', args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    } catch (e) {
+      log('ERROR', `Toast spawn failed: ${e.message}`);
+    }
+  }
+
+  function readSigninLogTail(maxBytes = 512 * 1024) {
+    try {
+      const st = fs.statSync(signinLogFile);
+      if (st.size <= maxBytes) return fs.readFileSync(signinLogFile, 'utf8');
+      const fd = fs.openSync(signinLogFile, 'r');
+      try {
+        const buf = Buffer.alloc(maxBytes);
+        fs.readSync(fd, buf, 0, maxBytes, st.size - maxBytes);
+        const raw = buf.toString('utf8');
+        const nl = raw.indexOf('\n');
+        return nl >= 0 ? raw.slice(nl + 1) : raw;
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return '';
+    }
+  }
+
+  function parseSigninStatus(regInput) {
+    if (!enabled) return {};
+    const today = formatLocalDate(Date.now());
+    const byAcct = parseSigninLogText(readSigninLogTail(), today);
+    const reg = regInput || loadAutoRegistry();
+    for (const a of reg.accounts || []) {
+      const key = String(a.name || '').toLowerCase();
+      if (!key || byAcct[key]) continue;
+      if (!a.last_run_at && !a.last_result) continue;
+      const date = String(a.last_run_at || '').slice(0, 10);
+      const result = String(a.last_result || '').toUpperCase();
+      const isOk = result === 'CLAIMED' || result === 'ALREADY';
+      byAcct[key] = {
+        name: a.name,
+        ts: String(a.last_run_at || '').replace('T', ' ').slice(0, 19),
+        tsMs: Date.parse(a.last_run_at || '') || 0,
+        date,
+        result,
+        http: null,
+        code: isOk ? 0 : 1,
+        report: '',
+        streakDays: null,
+        totalEarned: null,
+        todaySigned: Boolean(date === today && isOk),
+        remainingCredits: null,
+        creditsTsMs: 0,
+        pendingActivities: [],
+        needsAttention: Boolean(result && !isOk),
+      };
+    }
+    return byAcct;
+  }
+
+  function watchAlerts() {
+    if (mode !== 'auto') return { alerts: 0, checked: 0 };
+    const reg = loadAutoRegistry();
+    const signinByAcct = parseSigninStatus(reg);
+    const balanceCache = readBalanceCache();
+    let prevWatch = null;
+    try { prevWatch = JSON.parse(fs.readFileSync(watchStateFile, 'utf8')); } catch {}
+    const nowMs = Date.now();
+    const { nextWatch, toasts, mergedBalances } = evaluateWatchAlerts(
+      prevWatch, signinByAcct, balanceCache, reg.accounts, nowMs
+    );
+    for (const t of toasts) {
+      log('WARN', `Watch alert: [${t.title}] ${t.message}`);
+      showToast(t.message, t.title);
+    }
+    if (mergedBalances.length > 0) checkLowBalance(mergedBalances, false);
+    try { atomicWriteJson(watchStateFile, nextWatch); } catch (e) { log('ERROR', `Save watch state failed: ${e.message}`); }
+    return { alerts: toasts.length, checked: Object.keys(signinByAcct).length };
+  }
+
+  function getBalances(force, cachedOnly) {
+    if (!enabled) return { accounts: [], ts: 0, fromCache: true };
+    const cached = readBalanceCache();
+    if (cachedOnly || mode === 'read') {
+      return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, fromCache: true };
+    }
+    if (!force && cached && Date.now() - cached.ts < BALANCE_CACHE_TTL_MS) {
+      return { accounts: cached.accounts, ts: cached.ts, fromCache: true };
+    }
+    if (!fs.existsSync(signinPy)) return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, fromCache: true, error: '缺少签到组件' };
+    if (!fs.existsSync(balanceHelper)) {
+      return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, error: '缺少 cb_balance.py' };
+    }
+    try {
+      const r = cp.spawnSync(pythonExe(), [balanceHelper], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+      if (r.error) throw r.error;
+      if (r.status !== 0) throw Error('余额查询进程异常退出');
+      const lines = (r.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+      const obj = JSON.parse(lines[lines.length - 1] || '{}');
+      const list = Array.isArray(obj.accounts) ? obj.accounts : [];
+      const registryOk = obj.registry_ok === true;
+      const now = Date.now();
+      if (!registryOk) throw Error(obj.error || '无法读取签到清单');
+      for (const row of list) {
+        if (row.status !== 'network' || !row.uid) continue;
+        const last = cached && cached.accounts.find(b => b.uid === row.uid && b.ok);
+        if (last) {
+          row.ok = true;
+          row.remaining = last.remaining;
+          row.stale = true;
+          row.sampledAt = last.sampledAt || cached.ts;
+        }
+      }
+      try { atomicWriteJson(balanceCacheFile, { ts: now, accounts: list }); }
+      catch (e) { log('WARN', 'Write balance cache failed: ' + e.message); }
+      checkLowBalance(list, true);
+      return { accounts: list, ts: now, fromCache: false, error: obj.error || null };
+    } catch (e) {
+      log('ERROR', `Balance query failed: ${e.message}`);
+      return { accounts: cached ? cached.accounts : [], ts: cached ? cached.ts : 0, fromCache: true, error: e.message };
+    }
+  }
+
+  function probeAuthFile(authPath) {
+    if (mode !== 'auto' || !fs.existsSync(signinPy) || !fs.existsSync(balanceHelper) || !fs.existsSync(authPath)) return null;
+    try {
+      const r = cp.spawnSync(pythonExe(), [balanceHelper, '--probe-file', authPath], { encoding: 'utf8', timeout: 15_000, windowsHide: true });
+      const lines = (r.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+      const obj = JSON.parse(lines[lines.length - 1] || '{}');
+      return Array.isArray(obj.accounts) && obj.accounts[0] ? obj.accounts[0] : null;
+    } catch (e) {
+      log('WARN', `Probe auth file failed: ${e.message}`);
+      return null;
+    }
+  }
+
+  function readLastSigninSummary() {
+    try {
+      if (!enabled) return '';
+      const lines = readSigninLogTail().trim().split(/\r?\n/).filter(Boolean);
+      if (!lines.length) return '';
+      const last = lines[lines.length - 1];
+      const m = last.match(/^\[([^\]]+)\]\s*(\{.*\})$/);
+      if (!m) return last.slice(0, 140);
+      const obj = JSON.parse(m[2]);
+      return `[${m[1]}] ${obj.result}: ${String(obj.report || '').slice(0, 120)}`;
+    } catch {
+      return '';
+    }
+  }
+
+  return { loadAutoRegistry, ensureAutoSignin, getBalances, watchAlerts, probeAuthFile,
+    parseSigninStatus, readLastSigninSummary, checkLowBalance, alertStateFile, watchStateFile,
+    balanceCacheFile, autoDir, pythonExe };
+}
+
+module.exports = { createWorkBuddy };

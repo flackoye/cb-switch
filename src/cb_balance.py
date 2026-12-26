@@ -19,7 +19,7 @@ def _resolve_signin_dir():
         return env_dir
     cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
     try:
-        with open(cfg_path, "r", encoding="utf-8") as f:
+        with open(cfg_path, "r", encoding="utf-8-sig") as f:
             cfg = json.load(f)
         if cfg.get("autoSigninDir"):
             return cfg["autoSigninDir"]
@@ -41,6 +41,8 @@ def _ensure_utf8_stdout():
 
 
 def _import_signin():
+    if not os.path.isfile(os.path.join(SIGNIN_DIR, "signin.py")):
+        raise FileNotFoundError("Configured signin.py is missing")
     if SIGNIN_DIR not in sys.path:
         sys.path.insert(0, SIGNIN_DIR)
     import signin

@@ -2,7 +2,7 @@
   #define MyDistDir "dist"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.1"
+  #define MyAppVersion "1.2.0"
 #endif
 
 [Setup]
@@ -30,10 +30,11 @@ CloseApplications=yes
 Name: "addtopath";  Description: "Add bin\ to User PATH (recommended so 'codebuddy' uses CB Switch)"; GroupDescription: "Setup options:"
 Name: "desktopicon"; Description: "Create a Desktop shortcut (CB Switch)"; GroupDescription: "Setup options:"
 Name: "autostart";  Description: "Start CB Switch tray automatically with Windows"; GroupDescription: "Setup options:"
-Name: "autosignin"; Description: "Also install latest auto-signin (88lin/workbuddy-auto-signin, MIT) from GitHub"; GroupDescription: "Optional integration:"
+Name: "autosignin"; Description: "Install verified auto-signin (88lin/workbuddy-auto-signin, MIT) from GitHub"; GroupDescription: "Optional integration:"; Flags: unchecked
 
 [Files]
 Source: "{#MyDistDir}\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "tasks.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "config.example.json"; DestDir: "{app}"; Flags: ignoreversion
@@ -46,7 +47,6 @@ Name: "{group}\CB Switch Tray"; Filename: "{app}\bin\cb_tray.exe"; WorkingDir: "
 Name: "{group}\Uninstall CB Switch"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "powershell.exe"; Parameters: "{code:GetInstallArgs}"; StatusMsg: "Configuring CB Switch (and optional auto-signin)..."; Flags: runhidden waituntilterminated
 Filename: "{app}\bin\cb_tray.exe"; Description: "Launch CB Switch tray now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -65,6 +65,19 @@ begin
   if not WizardIsTaskSelected('autostart') then
     Args := Args + ' -NoAutostart';
   if WizardIsTaskSelected('autosignin') then
-    Args := Args + ' -InstallAutoSignin';
+    Args := Args + ' -InstallAutoSignin'
+  else
+    Args := Args + ' -SigninMode off';
   Result := Args;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+begin
+  if CurStep = ssPostInstall then begin
+    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), GetInstallArgs(''),
+                ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+      RaiseException('Configuration failed. Check Node, Python and config.json, then retry setup.');
+  end;
 end;

@@ -36,13 +36,16 @@ namespace CBSwitchTray
         public string name { get; set; }
         public bool active { get; set; }
         public bool loggedIn { get; set; }
-        public string nickname { get; set; }
         public string blockedReason { get; set; }
         public string[] conflictWith { get; set; }
         public bool balanceOk { get; set; }
         public double? balance { get; set; }
         public string balanceStatus { get; set; }
         public string balanceError { get; set; }
+        public string severity { get; set; }
+        public bool low { get; set; }
+        public bool stale { get; set; }
+        public long sampledAt { get; set; }
         public bool signinEnabled { get; set; }
         public bool todaySigned { get; set; }
         public int? streakDays { get; set; }
@@ -58,7 +61,8 @@ namespace CBSwitchTray
         public long revision { get; set; }
         public long updatedAt { get; set; }
         public bool fromCache { get; set; }
-        public double threshold { get; set; }
+        public string signinMode { get; set; }
+        public int counted { get; set; }
         public string error { get; set; }
         public ProfileRow[] profiles { get; set; }
     }
@@ -75,6 +79,7 @@ namespace CBSwitchTray
 
     public class TrayConfig
     {
+        public string signinMode { get; set; }
         public string autoSigninDir { get; set; }
         public string nodeExe { get; set; }
     }
@@ -685,7 +690,7 @@ namespace CBSwitchTray
             }
             else
             {
-                _baseFooterText = "尚未刷新";
+                _baseFooterText = data.signinMode == "off" ? "本地模式" : "尚未刷新";
             }
             if (!_flashTimer.IsEnabled)
             {
@@ -693,6 +698,8 @@ namespace CBSwitchTray
                 _footerStatus.Text = _baseFooterText;
             }
 
+            _totalLbl.Text = data.total.HasValue && data.profiles != null && data.counted < data.profiles.Length
+                ? "合计 " + data.counted + "/" + data.profiles.Length : "合计";
             if (data.total.HasValue)
             {
                 double target = data.total.Value;
@@ -717,7 +724,7 @@ namespace CBSwitchTray
             var list = data.profiles ?? new ProfileRow[0];
             for (int i = 0; i < list.Length; i++)
             {
-                var card = BuildAccountRow(list[i], data.threshold > 0 ? data.threshold : 10, i < list.Length - 1, staggerRows ? i : -1);
+                var card = BuildAccountRow(list[i], i < list.Length - 1, staggerRows ? i : -1);
                 _rowsPanel.Children.Add(card);
             }
         }
@@ -743,13 +750,11 @@ namespace CBSwitchTray
             return val.ToString("0.00");
         }
 
-        private UIElement BuildAccountRow(ProfileRow r, double threshold, bool addGap, int staggerIndex)
+        private UIElement BuildAccountRow(ProfileRow r, bool addGap, int staggerIndex)
         {
-            bool hasConflict = r.blockedReason == "duplicate_uid" || r.blockedReason == "uid_mismatch" || r.blockedReason == "name_collision";
-            bool isBad = hasConflict || r.blockedReason == "logged_out" || r.blockedReason == "expired" ||
-                         !r.loggedIn || r.balanceStatus == "auth_rejected" || r.balanceStatus == "expired" || r.signinError;
-            bool isLow = !isBad && r.balanceOk && r.balance.HasValue && r.balance.Value < threshold;
-            bool isWarn = !isBad && (isLow || r.balanceStatus == "network" || r.balanceStatus == "forbidden" || (r.signinEnabled && !r.todaySigned));
+            bool isBad = r.severity == "error";
+            bool isLow = !isBad && r.low;
+            bool isWarn = r.severity == "warning";
 
             MediaColor dotColor = isBad ? Palette.Crimson : (isWarn ? Palette.Amber : (r.active ? Palette.Terracotta : Palette.Sage));
             MediaColor bgColor = isBad ? Palette.RowError : (r.active ? Palette.CardActive : Colors.Transparent);
@@ -1042,14 +1047,20 @@ namespace CBSwitchTray
 
         private static string BuildSubText(ProfileRow r, bool isBad, bool isLow)
         {
+            if (r.blockedReason == "name_collision") return "签到账号同名冲突";
+            if (r.blockedReason == "invalid_auth") return "凭据损坏 · 请点终端重登";
+            if (r.balanceStatus == "mismatch") return "快照身份不符";
             if (r.blockedReason == "duplicate_uid") return "与 " + string.Join(",", r.conflictWith ?? new string[0]) + " 撞号";
             if (r.blockedReason == "uid_mismatch") return "身份与绑定不符";
             if (r.blockedReason == "logged_out") return "已登出 · 请点终端重登";
             if (r.blockedReason == "expired" || r.balanceStatus == "expired") return "凭据已过期 · 请重登";
             if (r.balanceStatus == "auth_rejected") return "凭据失效 · 请点终端重登";
             if (!r.loggedIn) return "未登录 · 请点终端登录";
-            if (r.signinError) return "签到异常 · " + (string.IsNullOrEmpty(r.signinResult) ? "请检查" : r.signinResult);
+            if (r.signinError) return (r.todaySigned ? "已签 · 检查异常 " : "签到异常 · ") + (string.IsNullOrEmpty(r.signinResult) ? "请检查" : r.signinResult);
+            if (r.stale && r.sampledAt > 0) return "缓存 · " + DateTimeOffset.FromUnixTimeMilliseconds(r.sampledAt).ToLocalTime().ToString("MM-dd HH:mm");
             if (r.balanceStatus == "network") return "网络波动 · 未判掉线";
+            if (r.balanceStatus == "forbidden") return "余额查询无权限";
+            if (r.balanceStatus == "missing") return "快照不存在";
             if (isLow) return "积分偏低" + (r.streakDays.HasValue ? " · " + r.streakDays.Value + "天" : "");
 
             if (!r.signinEnabled) return "签到未启用";
@@ -1201,6 +1212,7 @@ namespace CBSwitchTray
                 : (cfg != null && !string.IsNullOrEmpty(cfg.nodeExe)) ? cfg.nodeExe
                 : FindNodeOnPath();
 
+            if (cfg == null || (cfg.signinMode != "auto" && cfg.signinMode != "read")) _autoSigninDir = null;
             if (File.Exists(_iconPath))
             {
                 try
@@ -1264,7 +1276,8 @@ namespace CBSwitchTray
             {
                 using (var key = Registry.CurrentUser.OpenSubKey(RunRegPath, false))
                 {
-                    return key != null && key.GetValue(RunRegName) != null;
+                    return key != null && String.Equals((key.GetValue(RunRegName) as string ?? "").Trim('"'),
+                        IOPath.Combine(_binDir, "cb_tray.exe"), StringComparison.OrdinalIgnoreCase);
                 }
             }
             catch { return false; }
@@ -1279,6 +1292,11 @@ namespace CBSwitchTray
                     if (key == null) return;
                     if (key.GetValue(RunRegName) != null)
                     {
+                        if (!IsAutostartEnabled())
+                        {
+                            _notify.ShowBalloonTip(3000, "CB Switch", "已保留其他安装的自启项", Forms.ToolTipIcon.Warning);
+                            return;
+                        }
                         key.DeleteValue(RunRegName, false);
                         if (_popup != null && _popup.IsVisible) _popup.FlashFooter("已关闭开机自启", false);
                     }
@@ -1338,6 +1356,8 @@ namespace CBSwitchTray
 
         private static string FormatBalanceShort(ProfileRow p)
         {
+            if (p.blockedReason == "duplicate_uid") return "撞号";
+            if (p.blockedReason == "uid_mismatch") return "身份不符";
             if (p.balanceOk && p.balance.HasValue)
             {
                 return Math.Abs(p.balance.Value - Math.Round(p.balance.Value)) < 0.005
@@ -1345,7 +1365,6 @@ namespace CBSwitchTray
                     : p.balance.Value.ToString("0.00");
             }
             if (p.balanceStatus == "auth_rejected") return "401";
-            if (p.blockedReason == "duplicate_uid") return "撞号";
             if (p.blockedReason == "expired" || p.balanceStatus == "expired") return "过期";
             if (p.blockedReason == "logged_out") return "已登出";
             if (!p.loggedIn) return "未登录";
@@ -1398,8 +1417,8 @@ namespace CBSwitchTray
 
                 var popup = EnsurePopup();
                 popup.ShowNearTray(_lastPayload);
-                if (_lastPayload == null || _lastPayload.updatedAt <= 0 ||
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _lastPayload.updatedAt > 300000)
+                if (_lastPayload == null || !_lastPayload.ok || (_lastPayload.signinMode == "auto" &&
+                    (_lastPayload.updatedAt <= 0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _lastPayload.updatedAt > 300000)))
                 {
                     TriggerRefreshAsync();
                 }
@@ -1702,14 +1721,10 @@ namespace CBSwitchTray
                 if (data != null && data.ok && data.profiles != null)
                 {
                     bool anyBad = false, anyWarn = false;
-                    double thr = data.threshold > 0 ? data.threshold : 10;
                     foreach (var p in data.profiles)
                     {
-                        bool bad = p.blockedReason == "duplicate_uid" || p.blockedReason == "uid_mismatch" ||
-                                   p.blockedReason == "logged_out" || p.blockedReason == "expired" ||
-                                   !p.loggedIn || p.balanceStatus == "auth_rejected" || p.balanceStatus == "expired" || p.signinError;
-                        bool warn = !bad && ((p.balanceOk && p.balance.HasValue && p.balance.Value < thr) ||
-                                    p.balanceStatus == "network" || (p.signinEnabled && !p.todaySigned));
+                        bool bad = p.severity == "error";
+                        bool warn = p.severity == "warning";
                         if (bad) anyBad = true;
                         else if (warn) anyWarn = true;
                     }

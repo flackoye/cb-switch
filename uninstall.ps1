@@ -2,7 +2,6 @@
 $ErrorActionPreference = "Continue"
 $binDir = (Join-Path $PSScriptRoot "bin").TrimEnd('\')
 $trayExe = Join-Path $binDir "cb_tray.exe"
-$watchPyw = Join-Path $binDir "cb_watch.pyw"
 
 # Stop only cb_tray.exe launched from this installation
 Get-Process -Name cb_tray -ErrorAction SilentlyContinue | Where-Object {
@@ -12,15 +11,14 @@ Get-Process -Name cb_tray -ErrorAction SilentlyContinue | Where-Object {
 # Remove HKCU Run autostart only if it points to this installation
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $runVal = (Get-ItemProperty -Path $runKey -Name "CBSwitchTray" -ErrorAction SilentlyContinue).CBSwitchTray
-if ($runVal -and ($runVal -like "*$binDir*")) {
+if ($runVal -and ($runVal.Trim('"') -ieq $trayExe)) {
     Remove-ItemProperty -Path $runKey -Name "CBSwitchTray" -ErrorAction SilentlyContinue
 }
 
-# Remove CBSwitchAlertWatch task only if it points to this installation
-$task = Get-ScheduledTask -TaskName "CBSwitchAlertWatch" -ErrorAction SilentlyContinue
-if ($task -and (($task.Actions | ForEach-Object { $_.Arguments }) -join ' ') -like "*$watchPyw*") {
-    Unregister-ScheduledTask -TaskName "CBSwitchAlertWatch" -Confirm:$false -ErrorAction SilentlyContinue
-}
+# Only clean tasks owned by this launcher.
+. "$PSScriptRoot\tasks.ps1"
+try { Set-CBSwitchTasks -BinDir $binDir -Enable $false }
+catch { Write-Warning "Task cleanup failed: $($_.Exception.Message)" }
 
 # Remove bin\ from User PATH
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -35,7 +33,7 @@ if (Test-Path -LiteralPath $lnkPath) {
     try {
         $shell = New-Object -ComObject WScript.Shell
         $tgt = $shell.CreateShortcut($lnkPath).TargetPath
-        if ($tgt -and ($tgt -like "$binDir\*")) {
+        if ($tgt -and ($tgt -ieq (Join-Path $binDir 'cbpick.cmd'))) {
             Remove-Item -LiteralPath $lnkPath -Force -ErrorAction SilentlyContinue
         }
     } catch {}

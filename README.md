@@ -22,13 +22,13 @@
 ## 一键安装
 
 ### 方式一：单文件安装向导（推荐，双击全自动）
-前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.1.1.exe`**，双击按向导勾选即可自动完成：
+前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.2.0.exe`**，双击按向导勾选即可自动完成：
 - 安装预编译 `cb_tray.exe` 与 CLI 脚本到 `%LOCALAPPDATA%\CBSwitch`（无需管理员权限）
 - 初始化 `profiles.json`、配置用户 `PATH`、创建桌面/开始菜单快捷方式、开启托盘自启
-- **可选一键联动**：勾选后自动从 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 官方 GitHub 拉取最新版（保留 MIT 许可证）并配置定时签到 + 掉线告警
+- **可选一键联动**：勾选后自动从 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 官方 GitHub 下载固定版本 `850f247`，验证 SHA-256，保留 MIT 许可证并配置定时签到与掉线告警
 
 ### 方式二：绿色版 `.zip` / 源码安装
-- 绿色版：下载 `cb-switch-v1.1.1-win-x64.zip` → 解压 → 双击 `install.cmd`
+- 绿色版：下载 `cb-switch-v1.2.0-win-x64.zip` → 解压 → 双击 `install.cmd`
 - 源码版：
 ```powershell
 git clone https://github.com/flackoye/cb-switch.git
@@ -43,11 +43,21 @@ cd cb-switch
 
 - **安全隔离切号**：原子写盘 + 硬防撞号（重复 `uid` / `boundUid` 校验）+ `S` 一键诊断 + 直启 `codebuddy` 零 stdout 污染。
 - **极简纸感托盘**：浅/深色自动跟随 Win11、切换确认后更新当前账号、右键直切与自启开关；强制软件渲染，**不加载 GPU 驱动**，闲置极低内存。
-- **可选签到告警**：`cb_watch.pyw` 零网络读取本地日志，掉线（401）/ 低余额 / 漏签弹 Windows Toast。
+- **可选签到告警**：`watch` 操作只读取本地日志和余额缓存，掉线（401）/ 低余额 / 漏签弹 Windows Toast。
 
 ## 联动自动签到（可选）
 
-使用 `Setup.exe` 安装时勾选自动签到即**自动完成配置，无需手动改文件**。仅当你已将 `workbuddy-auto-signin` 放在其他自定义目录时，才需复制 `config.example.json` 为 `bin\config.json`（或设环境变量）指定路径，同时设置 `signinMode` 为 `auto`。默认关闭联动，不会自动调用相邻目录中的脚本。
+安装向导默认关闭联动。勾选后自动安装并启用签到。自定义目录请在 `bin/config.json` 中保留已有配置，设置 `autoSigninDir` 为上游绝对路径。可选的 `signinMode` 有三档。
+
+| 模式 | 行为 |
+|---|---|
+| `off` | 仅本地切号，忽略相邻的签到组件 |
+| `read` | 只读已有清单、签到日志和余额缓存，无绑定、网络刷新或定时任务执行 |
+| `auto` | 允许同步签到快照、在线查询余额和计划任务 |
+
+在已有的 `bin/config.json` 中修改 `signinMode` 即可切换模式。需要同时调整计划任务时，在安装目录运行 `.\install.ps1 -SigninMode read -NoPath -NoAutostart -NoShortcut -NoLaunch`，可将 `read` 换为 `off` 或 `auto`。升级旧版时请明确选择，未配置模式的旧清单默认关闭联动。设置变更后重启托盘和终端。独立安装的上游任务仍由原工具管理，CB Switch 会保留它们。
+
+切号只影响新启动的 CLI。账号清单更新时保留上一版 `profiles.json.bak`，如有损坏请先关闭相关进程，保留损坏文件再从备份恢复。请勿同时运行两个版本管理同一个账号目录。
 
 ## 特别致谢
 

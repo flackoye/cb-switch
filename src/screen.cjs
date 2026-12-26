@@ -41,7 +41,7 @@ function render(view, columns, rows, color, progress=1) {
   const paint = (k,t) => color && palette[k] ? '\x1b[38;2;'+palette[k]+'m'+t+'\x1b[0m' : t;
   const line = (k,t) => lines.push(paint(k,fit(t,w,false)));
   const border = (a,b) => line('line', a+'─'.repeat(Math.max(0,w-2))+b);
-  const brand = 'CB Switch  v1.3.0' + (preview ? '  ·  离线体验' : '');
+  const brand = 'CB Switch  v1.3.1' + (preview ? '  ·  离线体验' : '');
   const summary = '积分  '+(s.total ?? '—')+'    '+({auto:'自动签到',read:'签到只读',off:'签到关闭'}[s.signinMode] || '签到')+'  '+(s.linked ? s.signed+'/'+s.linked : '—')+
     (s.fromCache && s.counted ? '    本地缓存' : '');
   if (full) {
@@ -115,19 +115,53 @@ function render(view, columns, rows, color, progress=1) {
 // Own the alternate buffer only while CB Switch is reading keys.
 function screen(input, output) {
   const queue=[];
-  let current, pending, active=false, started=false, timer, progress=1;
+  let current, pending, active=false, started=false, timer, idle, progress=1;
+  const enabled=()=>active && output.isTTY && wide(output.columns,output.rows) &&
+    process.env.NO_COLOR===undefined && !['off','static'].includes(process.env.CB_MOTION);
   function finishMotion() {
     clearInterval(timer);
-    timer=undefined;
+    clearTimeout(idle);
+    timer=idle=undefined;
     progress=1;
+  }
+  function scheduleIdle() {
+    clearTimeout(idle);
+    if (enabled() && current?.input===undefined && !timer) {
+      idle=setTimeout(()=>play('idle'),10000);
+    }
+  }
+  function play(kind) {
+    finishMotion();
+    if (!enabled()) return;
+    const intro=kind==='intro';
+    const length=intro?duration:kind==='idle'?1300:900;
+    const strength=kind==='idle'?0.36:0.68;
+    const start=performance.now();
+    if (intro) progress=0;
+    timer=setInterval(()=>{
+      if (!enabled()) { finishMotion(); return; }
+      const t=Math.min(1,(performance.now()-start)/length);
+      if (intro) progress=t;
+      // Only redraw the logo cells. Leave the menu and current selection alone.
+      const rows=t===1 ? staticArt[Number(!intro)].rgb :
+        intro ? artwork(t,true,false) : artwork(1,true,true,{phase:t,strength});
+      const col=2+Math.floor((Math.min(98,output.columns-1)-72)/2);
+      output.write(rows.map((row,y)=>'\x1b['+(y+2)+';'+col+'H'+row).join(''));
+      if (t===1) { finishMotion(); scheduleIdle(); }
+    },40);
   }
   const draw = () => {
     if (current && active) output.write('\x1b[H'+render(current,output.columns || 80,output.rows || 24,
       process.env.NO_COLOR === undefined,progress).replaceAll('\r\n','\x1b[K\r\n')+'\x1b[J');
   };
+  function resize() {
+    finishMotion();
+    draw();
+    scheduleIdle();
+  }
   function key(text,k) {
     if (!k) return;
-    if (timer) finishMotion();
+    finishMotion();
     if (pending) {
       const done = pending;
       pending = null;
@@ -138,7 +172,7 @@ function screen(input, output) {
     input.setRawMode(true);
     active = true;
     input.on('keypress',key);
-    output.on('resize',draw);
+    output.on('resize',resize);
     input.resume();
     output.write('\x1b[?1049h\x1b[?25l');
   }
@@ -148,7 +182,7 @@ function screen(input, output) {
     active = false;
     queue.length=0;
     input.off('keypress',key);
-    output.off('resize',draw);
+    output.off('resize',resize);
     input.pause();
     input.setRawMode(false);
     output.write('\x1b[0m\x1b[?25h\x1b[?1049l');
@@ -157,19 +191,14 @@ function screen(input, output) {
   return {
     open,close,
     show(view) {
+      const switched=current && current.snapshot.active!==view.snapshot.active;
+      const refreshed=current?.title==='刷新余额' && view.snapshot!==current.snapshot && !view.snapshot.error;
       current=view;
-      if (!started && output.isTTY && wide(output.columns,output.rows) &&
-          process.env.NO_COLOR===undefined && !['off','static'].includes(process.env.CB_MOTION)) {
-        const start=performance.now();
-        progress=0;
-        timer=setInterval(()=>{
-          progress=(performance.now()-start)/duration;
-          if (progress>=1 || !wide(output.columns,output.rows)) finishMotion();
-          draw();
-        },40);
-      }
+      if (!started || switched) play('intro');
+      else if (refreshed) play('refresh');
       started=true;
       draw();
+      scheduleIdle();
     },
     read() { return queue.shift() || new Promise(resolve=>{ pending=resolve; }); }
   };

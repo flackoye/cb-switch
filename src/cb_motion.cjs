@@ -22,15 +22,22 @@ const letters = {
   S: [15,16,16,14,1,1,30], W: [17,17,17,21,21,21,10],
   I: [14,4,4,4,4,4,14], T: [31,4,4,4,4,4,4], H: [17,17,17,31,17,17,17],
 };
-const duration = 920;
+const duration = 1800;
 const mix = (a,b,t) => a.map((n,i) => Math.round(n + (b[i]-n)*t));
 const clamp = n => Math.max(0, Math.min(1,n));
 const ice = [230,255,255];
 
-function frame(progress) {
+function frame(progress, shimmer) {
   const pixels = Array.from({length:14}, () => Array(70).fill(null));
   const sweep = progress * 92 - 12;
   function light(x,y,rgb) {
+    if (shimmer) {
+      const t=shimmer.phase;
+      const offset=x+0.46*y-(t*32-5);
+      const glow=shimmer.strength*Math.sin(Math.PI*t)**2*Math.exp(-offset*offset/14);
+      pixels[y][x]=mix(rgb,ice,glow);
+      return;
+    }
     const distance = x + y*0.46 - sweep;
     const glare = Math.exp(-distance*distance / 8);
     const shade = Math.exp(-((distance+5)**2) / 14);
@@ -44,6 +51,7 @@ function frame(progress) {
       : mix([35,78,242],[143,112,255],clamp((x+y-11)/10));
     light(x+3,y,color);
   }));
+  if (shimmer) return pixels;
   [...'CBSWITCH'].forEach((letter,k) => {
     const left = 21 + k*6 + (k >= 2 ? 3 : 0) - (k >= 4 ? 1 : 0) - (k >= 5 ? 1 : 0);
     letters[letter].forEach((mask,y) => {
@@ -78,8 +86,8 @@ function frame(progress) {
   return pixels;
 }
 
-function artwork(progress, color, compact) {
-  const pixels = frame(progress);
+function artwork(progress, color, compact, shimmer) {
+  const pixels = frame(progress, shimmer);
   const rows = [];
   for (let y=0;y<pixels.length;y+=2) {
     let row = '';

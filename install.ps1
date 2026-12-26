@@ -17,8 +17,10 @@ $InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 Write-Host "`n=== CB Switch Installer ===" -ForegroundColor Cyan
 
 function Find-PythonExe {
-    $cmd = Get-Command python -CommandType Application -ErrorAction SilentlyContinue
-    if ($cmd -and $cmd.Source -and $cmd.Source -notlike "*\WindowsApps\*" -and (Test-Path -LiteralPath $cmd.Source)) { return $cmd.Source }
+    $cmd = Get-Command python -CommandType Application -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -and $_.Source -notlike "*\WindowsApps\*" -and (Test-Path -LiteralPath $_.Source -PathType Leaf) } |
+        Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
     foreach ($pat in @(
         "C:\Python3*\python.exe",
         "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe",
@@ -158,11 +160,10 @@ if ($SigninMode) {
             if ($NoTasks) { throw }
             Write-Warning "Auto-sign-in setup failed. Previous settings kept. $($_.Exception.Message)"
             $signinResult = 10
-            $SigninMode = $null
         }
     }
 }
-if ($SigninMode) {
+if ($SigninMode -and $signinResult -ne 10) {
     $cfg.signinMode = $SigninMode.ToLowerInvariant()
     $tmpCfg = $cfgPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     [IO.File]::WriteAllText($tmpCfg, ($cfg | ConvertTo-Json -Depth 32), (New-Object Text.UTF8Encoding($false)))

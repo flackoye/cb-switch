@@ -56,4 +56,4 @@ async function settingsMenu(ask, cfg, file, log) {
   return true;
 }
 
-module.exports = { preferences, settingsMenu };
+module.exports = { preferences, settingsMenu, changeSetting };

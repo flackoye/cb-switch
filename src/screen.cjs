@@ -1,0 +1,137 @@
+'use strict';
+const readline = require('node:readline');
+
+const clean = text => String(text ?? '').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,' ');
+function width(c) {
+  if (/\p{Mark}/u.test(c)) return 0;
+  return /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\u{1f300}-\u{1faff}\u{20000}-\u{3ffff}]/u.test(c) ? 2 : 1;
+}
+function fit(value, size, pad = true) {
+  let result = '', used = 0;
+  for (const c of clean(value)) {
+    if (used + width(c) > size) {
+      const chars = [...result];
+      while (used >= size && chars.length) used -= width(chars.pop());
+      result = size ? chars.join('') + '…' : '';
+      used++;
+      break;
+    }
+    result += c;
+    used += width(c);
+  }
+  return result + (pad ? ' '.repeat(Math.max(0,size-used)) : '');
+}
+
+const palette = {
+  mint:'44;199;167', green:'103;207;143', amber:'255;191;80', red:'255;119;116',
+  muted:'143;155;175', line:'64;132;129', ink:'19;38;43'
+};
+
+function render(view, columns, rows, color) {
+  const {snapshot:s, preview, tabs, tab, title, items, index, hint, notice, input} = view;
+  const w = Math.min(98,Math.max(1,columns-1));
+  const full = w >= 66 && rows >= 21;
+  const lines = [];
+  const paint = (k,t) => color && palette[k] ? '\x1b[38;2;'+palette[k]+'m'+t+'\x1b[0m' : t;
+  const line = (k,t) => lines.push(paint(k,fit(t,w,false)));
+  const border = (a,b) => line('line', a+'─'.repeat(Math.max(0,w-2))+b);
+  const brand = 'CB Switch  v1.3.0' + (preview ? '  ·  离线体验' : '');
+  const summary = '积分  '+(s.total ?? '—')+'    签到  '+(s.linked ? s.signed+'/'+s.linked : '—')+
+    (s.fromCache && s.counted ? '    本地缓存' : '');
+  if (full) {
+    const logo = [' █▀▀▀ █▀▀▄ ',' █    █▀▀▄ ',' ▀▀▀▀ ▀▀▀  '];
+    border('╭','╮');
+    [brand,summary,'默认  '+(s.profiles.find(x=>x.active)?.name || '—')+'    ·    '+s.profiles.length+' 个账号'].forEach((t,i)=>{
+      lines.push(paint('line','│  ')+paint('mint',logo[i])+paint('line','  │  ')+
+        paint(['mint','amber','muted'][i],fit(t,w-20))+paint('line','│'));
+    });
+    border('╰','╯');
+    lines.push('');
+  } else if (rows >= 12) {
+    line('mint',brand);
+    line('amber',summary);
+  }
+  if (tabs) {
+    if (w < 44) line('mint',tabs[tab]+'  ·  Tab 切换');
+    else lines.push(tabs.map((t,i)=>i!==tab ? paint('muted','  '+t+'  ') :
+      color ? '\x1b[48;2;44;199;167m'+paint('ink','  '+t+'  ') : '[ '+t+' ]').join('  '));
+  } else line('mint',' › '+title);
+  if (rows >= 15) lines.push('');
+  const widths = view.widths?.(w);
+  function cells(values, tones, active) {
+    let left = Math.max(0,w-4);
+    const parts = [];
+    for (let i=0; i<values.length && left>0; i++) {
+      const size = Math.min(left,widths?.[i] ?? left);
+      const tone = i===0 && active ? 'mint' : tones?.[i];
+      parts.push(paint(tone,fit(values[i],size)));
+      left -= size;
+    }
+    return parts.join('');
+  }
+  if (view.head && rows >= 14) lines.push('    '+cells(view.head,view.head.map(()=> 'muted')));
+  const detail = items[index] || {};
+  const room = Math.max(1,rows-lines.length-(rows>=15 ? 7 : 4));
+  const start = Math.max(0,Math.min(index-Math.floor(room/2),items.length-room));
+  items.slice(start,start+room).forEach((item,i)=>{
+    const selected = i+start===index;
+    lines.push((selected ? paint('mint','  ❯ ') : '    ')+cells(item.cells,item.tones,selected));
+  });
+  if (input !== undefined) line('mint','  ❯ '+input+'▏');
+  if (rows>=15) {
+    lines.push('');
+    border('╭','╮');
+  }
+  const info = notice || detail.detail || (input !== undefined ? view.help : '');
+  if (rows>=15 && w>6) {
+    lines.push(paint('line','│ ')+paint(notice ? 'amber' : 'muted',fit(info,w-4))+paint('line',' │'));
+    border('╰','╯');
+    lines.push('');
+  } else line(notice?'amber':'muted',info);
+  line('mint',hint);
+  if (view.extra && lines.length<rows) line('muted',view.extra);
+  return lines.slice(0,rows).join('\r\n');
+}
+
+// Own the alternate buffer only while CB Switch is reading keys.
+function screen(input, output) {
+  const queue=[];
+  let current, pending, active = false;
+  const draw = () => {
+    if (current && active) output.write('\x1b[H'+render(current,output.columns || 80,output.rows || 24,
+      process.env.NO_COLOR === undefined).replaceAll('\r\n','\x1b[K\r\n')+'\x1b[J');
+  };
+  function key(text,k) {
+    if (!k) return;
+    if (pending) {
+      const done = pending;
+      pending = null;
+      done({...k,text});
+    } else if (queue.length < 4096) queue.push({...k,text});
+  }
+  function open() {
+    input.setRawMode(true);
+    active = true;
+    input.on('keypress',key);
+    output.on('resize',draw);
+    input.resume();
+    output.write('\x1b[?1049h\x1b[?25l');
+  }
+  function close() {
+    if (!active) return;
+    active = false;
+    queue.length=0;
+    input.off('keypress',key);
+    output.off('resize',draw);
+    input.pause();
+    input.setRawMode(false);
+    output.write('\x1b[0m\x1b[?25h\x1b[?1049l');
+  }
+  readline.emitKeypressEvents(input);
+  return {
+    open,close,
+    show(view) { current=view; draw(); },
+    read() { return queue.shift() || new Promise(resolve=>{ pending=resolve; }); }
+  };
+}
+module.exports = { screen, render, fit };

@@ -286,15 +286,15 @@ function createApp(opts = {}) {
     require(entry);
   }
 
-  function printProcessWarnings(procInfo, c, contextLabel) {
+  function printProcessWarnings(procInfo, c, contextLabel, emit = console.log) {
     if (!procInfo || !procInfo.ok) return;
     if (procInfo.conflicts.length > 0) {
       const names = [...new Set(procInfo.conflicts.map(x => `${x.name}(PID ${x.pid})`))].join(', ');
-      console.log(c.red(`⚠ 高危提醒：检测到 ${names} 正在运行！与 CLI 共用账号并刷新令牌可能导致 401 吊销。`));
+      emit(c.red(`⚠ 高危提醒：检测到 ${names} 正在运行！与 CLI 共用账号并刷新令牌可能导致 401 吊销。`));
     }
     if (procInfo.codebuddy.length > 0) {
       const pids = procInfo.codebuddy.map(x => x.pid).join(', ');
-      console.log(c.yellow(`提示：${contextLabel}检测到 ${procInfo.codebuddy.length} 个运行中的 CodeBuddy 进程（PID ${pids}）。旧会话不会自动切号，建议关闭旧会话或重启 Orca，避免并发刷新。`));
+      emit(c.yellow(`提示：${contextLabel}检测到 ${procInfo.codebuddy.length} 个运行中的 CodeBuddy 进程（PID ${pids}）。旧会话不会自动切号，建议关闭旧会话或重启 Orca，避免并发刷新。`));
     }
   }
 
@@ -388,7 +388,83 @@ function createApp(opts = {}) {
     return rule.id;
   }
 
+  function menuData(forceBalance) {
+    requireConfig();
+    const db = load();
+    const visible = db.profiles.filter(p => !p.hidden);
+    const current = visible.find(p => p.id === db.active);
+    const { authMap, conflicts } = collectAuthState(db.profiles);
+    const reg = loadAutoRegistry();
+    const states = {};
+    for (const p of visible) {
+      states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id) || null, reg, { allowBind: true });
+    }
+    const balRes = getBalances(forceBalance);
+    const signinByAcct = parseSigninStatus(reg);
+
+    const snapshot = summarize(db, authMap, conflicts, states, balRes, signinByAcct, mode, fileCfg);
+    const linkedNames = Object.values(states).filter(st => st.linked).map(st => st.name);
+    return { db, visible, current, authMap, reg, states, balRes, signinByAcct, snapshot, linkedNames };
+  }
+
+  function diagnostics({current, authMap, states}, c, emit) {
+    emit(JSON.stringify(doctor(), null, 2));
+    emit(`\n当前默认：${current.name}  (${home(current.id)})`);
+    const auth = authMap[current.id];
+    emit(`绑定 UID：${current.boundUid ? uidHint(current.boundUid) : '未锁定'}  |  当前凭据 UID：${auth && auth.ok ? `${uidHint(auth.uid)} (${auth.nickname})` : '无'}`);
+    if (auth && auth.ok) {
+      emit(`域名：${auth.domain || '-'}  |  上次刷新：${auth.lastRefresh ? formatLocalTime(auth.lastRefresh) : '-'}  |  过期：${auth.expiresAt ? formatLocalTime(auth.expiresAt) : '-'}`);
+      if (auth.logoutMarker) emit(c.red(`登出标记：存在（${auth.logoutReason || 'logged-out'}）`));
+      const probe = probeAuthFile(auth.path);
+      if (probe) {
+        emit(`在线探活：${probe.ok ? c.green(`正常（余额 ${probe.remaining}）`) : c.red(`${probe.status}: ${probe.error}`)}`);
+      }
+    } else {
+      emit(`凭据文件：未就绪 (${profileAuthPath(current.id)})`);
+    }
+    emit(describeEnsure(current, states[current.id]));
+    const procInfo = detectRunningProcesses();
+    printProcessWarnings(procInfo, c, '诊断时', emit);
+    if (procInfo.ok && !procInfo.codebuddy.length && !procInfo.conflicts.length) {
+      emit(c.green('进程检查：未发现冲突进程或残留 CodeBuddy 会话。'));
+    }
+    const lastSignin = readLastSigninSummary();
+    if (lastSignin) emit(`最近签到：${lastSignin}`);
+    emit(`运行日志：${logFile}`);
+  }
+
+  function rebind(post) {
+    const { id, boundUid } = post.profile;
+    bindIdentity(id, post.auth.uid, boundUid);
+    const fresh = load();
+    const p = fresh.profiles.find(x => x.id === id);
+    const { authMap, conflicts } = collectAuthState(fresh.profiles);
+    if (!p || !authMap[id].ok || authMap[id].uid !== post.auth.uid || conflicts.has(id))
+      throw Error('账号已变化，请重试');
+    const result = ensureAutoSignin(p, authMap[id], null, loadAutoRegistry(), {allowBind:true, allowUidChange:true});
+    return describeEnsure(p, result);
+  }
+
+  function terminalContext() {
+    const plain = makeColors(false);
+    return {
+      preview:false, store, menuData, launchAndSync, rebind, describeEnsure, uidHint,
+      prefs:preferences(fileCfg),
+      health:row => formatHealthTag(row, plain),
+      signin:row => formatSigninTag(row, plain),
+      unchanged:() => JSON.stringify(readJsonSafe(configPath) || {}) === JSON.stringify(fileCfg),
+      save:(key,value) => require('./preferences.cjs').changeSetting(configPath,log,key,value),
+      warnings:emit => printProcessWarnings(detectRunningProcesses(), plain, '切号时', emit),
+      diagnose:(data,emit) => diagnostics(data,plain,emit),
+      activities:data => process.env.CB_SHOW_ACTIVITIES === '1'
+        ? aggregatePendingActivities(data.signinByAcct,data.linkedNames).items : []
+    };
+  }
+
   async function menu() {
+    if (process.stdin.isTTY && process.stdout.isTTY && process.env.TERM !== 'dumb') {
+      return require('./terminal.cjs').start(() => createApp(opts).terminalContext(), process.argv.slice(3));
+    }
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const lines = rl[Symbol.asyncIterator]();
     try {
@@ -431,21 +507,10 @@ function createApp(opts = {}) {
 
     let forceBalance = false;
     while (true) {
-      db = load();
-      const visible = db.profiles.filter(p => !p.hidden);
-      const current = visible.find(p => p.id === db.active);
-      const { authMap, conflicts } = collectAuthState(db.profiles);
-      const reg = loadAutoRegistry();
-      const states = {};
-      for (const p of visible) {
-        states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id) || null, reg, { allowBind: true });
-      }
-      const balRes = getBalances(forceBalance);
+      const data = menuData(forceBalance);
       forceBalance = false;
-      const signinByAcct = parseSigninStatus(reg);
-
-      const snapshot = summarize(db, authMap, conflicts, states, balRes, signinByAcct, mode, fileCfg);
-      const linkedNames = Object.values(states).filter(st => st.linked).map(st => st.name);
+      const { visible, current, authMap, reg, states, balRes, signinByAcct, snapshot, linkedNames } = data;
+      db = data.db;
       const totalText = snapshot.total !== null ? '总积分 ' + snapshot.total + '（计入 ' + snapshot.counted + ' 个账号）' : '';
       const signText = snapshot.linked ? '今日已签 ' + snapshot.signed + '/' + snapshot.linked : '';
       const poolSummary = [totalText, signText].filter(Boolean).join(' · ');
@@ -516,29 +581,7 @@ function createApp(opts = {}) {
         if (cmd === 'B') { forceBalance = true; continue; }
 
         if (cmd === 'S') {
-          console.log(JSON.stringify(doctor(), null, 2));
-          console.log(`\n当前默认：${current.name}  (${home(current.id)})`);
-          const auth = authMap[current.id];
-          console.log(`绑定 UID：${current.boundUid ? uidHint(current.boundUid) : '未锁定'}  |  当前凭据 UID：${auth && auth.ok ? `${uidHint(auth.uid)} (${auth.nickname})` : '无'}`);
-          if (auth && auth.ok) {
-            console.log(`域名：${auth.domain || '-'}  |  上次刷新：${auth.lastRefresh ? formatLocalTime(auth.lastRefresh) : '-'}  |  过期：${auth.expiresAt ? formatLocalTime(auth.expiresAt) : '-'}`);
-            if (auth.logoutMarker) console.log(c.red(`登出标记：存在（${auth.logoutReason || 'logged-out'}）`));
-            const probe = probeAuthFile(auth.path);
-            if (probe) {
-              console.log(`在线探活：${probe.ok ? c.green(`正常（余额 ${probe.remaining}）`) : c.red(`${probe.status}: ${probe.error}`)}`);
-            }
-          } else {
-            console.log(`凭据文件：未就绪 (${profileAuthPath(current.id)})`);
-          }
-          console.log(describeEnsure(current, states[current.id]));
-          const procInfo = detectRunningProcesses();
-          printProcessWarnings(procInfo, c, '诊断时');
-          if (procInfo.ok && !procInfo.codebuddy.length && !procInfo.conflicts.length) {
-            console.log(c.green('进程检查：未发现冲突进程或残留 CodeBuddy 会话。'));
-          }
-          const lastSignin = readLastSigninSummary();
-          if (lastSignin) console.log(`最近签到：${lastSignin}`);
-          console.log(`运行日志：${logFile}`);
+          diagnostics(data, c, console.log);
           continue;
         }
 
@@ -615,18 +658,7 @@ function createApp(opts = {}) {
         } else if (post.ensure.blockedReason === 'uid_mismatch' && post.profile && post.auth && post.auth.ok) {
           const okUpdate = await yes(`检测到「${post.profile.name}」登录成了新账号「${post.auth.nickname}」（uid ${uidHint(post.auth.uid)}），是否更新绑定（自动模式将同步签到）？[y/N] `);
           if (okUpdate) {
-            const fresh = load();
-            const fp = fresh.profiles.find(x => x.id === post.profile.id);
-            const { authMap, conflicts } = collectAuthState(fresh.profiles);
-            if (!fp || conflicts.get(fp.id)) {
-              console.log(c.red('该账号与另一个配置撞号，已取消更新绑定。'));
-            } else {
-              if (!authMap[fp.id].ok || authMap[fp.id].uid !== post.auth.uid) throw Error('账号已变化，请重试');
-              bindIdentity(fp.id, post.auth.uid, post.profile.boundUid);
-              fp.boundUid = post.auth.uid;
-              const r = ensureAutoSignin(fp, authMap[fp.id], null, loadAutoRegistry(), { allowBind: true, allowUidChange: true });
-              console.log(describeEnsure(fp, r));
-            }
+            console.log(rebind(post));
           } else {
             console.log(c.yellow('已保留原绑定。下次请用正确账号重新 /login。'));
           }
@@ -638,6 +670,7 @@ function createApp(opts = {}) {
 
   return {
     root,
+    terminalContext,
     menuSession,
     projectAccount,
     profilesFile,

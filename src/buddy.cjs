@@ -5,6 +5,7 @@ const path = require('node:path');
 const cp = require('node:child_process');
 const readline = require('node:readline');
 
+const { preferences, settingsMenu } = require('./preferences.cjs');
 const { createProfileStore } = require('./profile-store.cjs');
 const { createWorkBuddy } = require('./workbuddy.cjs');
 const { uidHint, formatLocalTime } = require('./files.cjs');
@@ -62,7 +63,7 @@ function createApp(opts = {}) {
   function requireConfig() {
     if (!configValid) throw Error('bin/config.json 无法读取，请先修复配置');
   }
-  const mode = ['auto','read'].includes(fileCfg.signinMode) ? fileCfg.signinMode : 'off';
+  const mode = preferences(fileCfg).signinMode;
   const enabled = mode !== 'off';
   const profilesFile = opts.profilesFile || fileCfg.profilesFile || path.join(root, 'profiles.json');
   const prefixes = [path.join(path.dirname(root), 'CodeBuddy'),
@@ -185,7 +186,7 @@ function createApp(opts = {}) {
     for (const p of db.profiles.filter(p => !p.hidden)) {
       states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id), reg, { allowBind: false });
     }
-    return summarize(db, authMap, conflicts, states, balances, parseSigninStatus(reg), mode);
+    return summarize(db, authMap, conflicts, states, balances, parseSigninStatus(reg), mode, fileCfg);
   }
 
   function doctor() {
@@ -211,7 +212,7 @@ function createApp(opts = {}) {
         const projects = path.join(home(p.id), '.codebuddy', 'projects');
         let names;
         try { names = fs.readdirSync(projects); } catch { continue; }
-        const label = String(p.name || p.id).replace(/[\\/:*?"<>|\s]+/g, '_');
+        const label = String(p.originalName || p.name || p.id).replace(/[\\/:*?"<>|\s]+/g, '_');
         for (const name of names) {
           const src = path.join(projects, name);
           let lst;
@@ -378,11 +379,31 @@ function createApp(opts = {}) {
     return post;
   }
 
+  function projectAccount(db, cwd) {
+    const dir = path.resolve(cwd).toLowerCase().replace(/[\\/]+$/, '') + path.sep;
+    const rule = (db.projects || []).filter(x => dir.startsWith(x.dir.toLowerCase()))
+      .sort((a,b) => b.dir.length - a.dir.length)[0];
+    if (!rule) return db.active;
+    if (!db.profiles.some(p => p.id === rule.id && !p.hidden)) throw Error('项目绑定账号已隐藏或移除，请在终端按 P 修改');
+    return rule.id;
+  }
+
   async function menu() {
-    const c = makeColors(process.stdout.isTTY && !process.env.NO_COLOR);
-    requireConfig();
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const lines = rl[Symbol.asyncIterator]();
+    try {
+      let session = { menuSession };
+      let direct = process.argv[3];
+      while (await session.menuSession(lines,direct)) {
+        session = createApp(opts);
+        direct = false;
+      }
+    } finally { rl.close(); }
+  }
+
+  async function menuSession(lines, direct) {
+    const c = makeColors(process.stdout.isTTY && !process.env.NO_COLOR);
+    requireConfig();
     const ask = async msg => {
       process.stdout.write(msg);
       const ans = await lines.next();
@@ -390,183 +411,235 @@ function createApp(opts = {}) {
     };
     const yes = async q => /^y$/i.test((await ask(q)) || '');
 
+    if (direct) {
+      try {
+        if (direct === 'settings') await settingsMenu(ask, fileCfg, configPath, log);
+        if (direct === 'rename') {
+          const db = load();
+          const target = db.profiles.find(x => x.id === process.argv[4] && !x.hidden);
+          if (!target) throw Error('账号已隐藏或移除');
+          const name = await ask(target.name + ' · 新备注（回车取消）> ');
+          if (name) store.rename(target.id, db.revision, name);
+        }
+      }
+      catch (e) { console.log(c.red(e.message)); }
+      return true;
+    }
     let launch = false;
     let launchLogin = false;
     let db;
 
-    try {
-      let forceBalance = false;
-      while (true) {
-        db = load();
-        const visible = db.profiles.filter(p => !p.hidden);
-        const current = visible.find(p => p.id === db.active);
-        const { authMap, conflicts } = collectAuthState(db.profiles);
-        const reg = loadAutoRegistry();
-        const states = {};
-        for (const p of visible) {
-          states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id) || null, reg, { allowBind: true });
-        }
-        const balRes = getBalances(forceBalance);
-        forceBalance = false;
-        const signinByAcct = parseSigninStatus(reg);
+    let forceBalance = false;
+    while (true) {
+      db = load();
+      const visible = db.profiles.filter(p => !p.hidden);
+      const current = visible.find(p => p.id === db.active);
+      const { authMap, conflicts } = collectAuthState(db.profiles);
+      const reg = loadAutoRegistry();
+      const states = {};
+      for (const p of visible) {
+        states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id) || null, reg, { allowBind: true });
+      }
+      const balRes = getBalances(forceBalance);
+      forceBalance = false;
+      const signinByAcct = parseSigninStatus(reg);
 
-        const snapshot = summarize(db, authMap, conflicts, states, balRes, signinByAcct, mode);
-        const linkedNames = Object.values(states).filter(st => st.linked).map(st => st.name);
-        const totalText = snapshot.total !== null ? '总积分 ' + snapshot.total + '（计入 ' + snapshot.counted + ' 个账号）' : '';
-        const signText = snapshot.linked ? '今日已签 ' + snapshot.signed + '/' + snapshot.linked : '';
-        const poolSummary = [totalText, signText].filter(Boolean).join(' · ');
-        const cacheTag = balRes.fromCache && snapshot.counted ? c.dim('（缓存）') : '';
-        console.log(`\n${c.bold('CodeBuddy 账号管理')}    ${c.cyan('*')} 当前默认配置${poolSummary ? `    ${c.green(poolSummary)}` : ''}${cacheTag}`);
-        snapshot.profiles.forEach((row, i) => {
-          console.log((i+1) + '. ' + (row.active ? c.cyan('* ') : '  ') + row.name + ' | ' +
-            formatHealthTag(row, c) + ' | ' + formatSigninTag(row, c));
-        });
-        if (balRes.error) console.log(c.yellow(`  余额提示：${balRes.error}`));
-        if (process.env.CB_SHOW_ACTIVITIES === '1') {
-          const pending = aggregatePendingActivities(signinByAcct, linkedNames);
-          if (pending.items.length > 0) {
-            console.log(c.cyan(`  待领活动（最高 +${pending.maxPerAccount} 积分/号）：`));
-            for (const item of pending.items.slice(0, 5)) {
-              console.log(`    · ${item.title} (+${item.reward}) [${item.accounts.join(', ')}]`);
-            }
-            if (pending.items.length > 5) {
-              console.log(c.dim(`    … 另有 ${pending.items.length - 5} 项待领`));
-            }
+      const snapshot = summarize(db, authMap, conflicts, states, balRes, signinByAcct, mode, fileCfg);
+      const linkedNames = Object.values(states).filter(st => st.linked).map(st => st.name);
+      const totalText = snapshot.total !== null ? '总积分 ' + snapshot.total + '（计入 ' + snapshot.counted + ' 个账号）' : '';
+      const signText = snapshot.linked ? '今日已签 ' + snapshot.signed + '/' + snapshot.linked : '';
+      const poolSummary = [totalText, signText].filter(Boolean).join(' · ');
+      const cacheTag = balRes.fromCache && snapshot.counted ? c.dim('（缓存）') : '';
+      console.log(`\n${c.bold('CodeBuddy 账号管理')}    ${c.cyan('*')} 当前默认配置${poolSummary ? `    ${c.green(poolSummary)}` : ''}${cacheTag}`);
+      snapshot.profiles.forEach((row, i) => {
+        console.log((i+1) + '. ' + (row.active ? c.cyan('* ') : '  ') + row.name + ' | ' +
+          formatHealthTag(row, c) + ' | ' + formatSigninTag(row, c));
+      });
+      if (balRes.error) console.log(c.yellow(`  余额提示：${balRes.error}`));
+      if (process.env.CB_SHOW_ACTIVITIES === '1') {
+        const pending = aggregatePendingActivities(signinByAcct, linkedNames);
+        if (pending.items.length > 0) {
+          console.log(c.cyan(`  待领活动（最高 +${pending.maxPerAccount} 积分/号）：`));
+          for (const item of pending.items.slice(0, 5)) {
+            console.log(`    · ${item.title} (+${item.reward}) [${item.accounts.join(', ')}]`);
+          }
+          if (pending.items.length > 5) {
+            console.log(c.dim(`    … 另有 ${pending.items.length - 5} 项待领`));
           }
         }
-        console.log(c.dim('A 添加    D 移出列表    R 恢复    L 登录    B 刷新余额    S 诊断/目录    Q 退出'));
-        const cmd = ((await ask('输入编号切换，或输入字母 > ')) || '').toUpperCase();
-        if (!cmd || cmd === 'Q') return;
+      }
+      console.log(c.dim('A 添加    D 移出列表    R 恢复    L 登录    B 刷新余额    S 诊断/目录    Q 退出'));
+      console.log(c.dim('N 改名    M 排序    P 项目绑定    K 设置'));
+      const cmd = ((await ask('输入编号切换，或输入字母 > ')) || '').toUpperCase();
+      if (!cmd || cmd === 'Q') return;
+      if (JSON.stringify(readJsonSafe(configPath) || {}) !== JSON.stringify(fileCfg)) {
+        console.log(c.yellow('设置已在其他窗口更新，请重新选择'));
+        return true;
+      }
 
-        try {
-          if (cmd === 'B') { forceBalance = true; continue; }
-
-          if (cmd === 'S') {
-            console.log(JSON.stringify(doctor(), null, 2));
-            console.log(`\n当前默认：${current.name}  (${home(current.id)})`);
-            const auth = authMap[current.id];
-            console.log(`绑定 UID：${current.boundUid ? uidHint(current.boundUid) : '未锁定'}  |  当前凭据 UID：${auth && auth.ok ? `${uidHint(auth.uid)} (${auth.nickname})` : '无'}`);
-            if (auth && auth.ok) {
-              console.log(`域名：${auth.domain || '-'}  |  上次刷新：${auth.lastRefresh ? formatLocalTime(auth.lastRefresh) : '-'}  |  过期：${auth.expiresAt ? formatLocalTime(auth.expiresAt) : '-'}`);
-              if (auth.logoutMarker) console.log(c.red(`登出标记：存在（${auth.logoutReason || 'logged-out'}）`));
-              const probe = probeAuthFile(auth.path);
-              if (probe) {
-                console.log(`在线探活：${probe.ok ? c.green(`正常（余额 ${probe.remaining}）`) : c.red(`${probe.status}: ${probe.error}`)}`);
-              }
-            } else {
-              console.log(`凭据文件：未就绪 (${profileAuthPath(current.id)})`);
-            }
-            console.log(describeEnsure(current, states[current.id]));
-            const procInfo = detectRunningProcesses();
-            printProcessWarnings(procInfo, c, '诊断时');
-            if (procInfo.ok && !procInfo.codebuddy.length && !procInfo.conflicts.length) {
-              console.log(c.green('进程检查：未发现冲突进程或残留 CodeBuddy 会话。'));
-            }
-            const lastSignin = readLastSigninSummary();
-            if (lastSignin) console.log(`最近签到：${lastSignin}`);
-            console.log(`运行日志：${logFile}`);
-            continue;
-          }
-
-          if (cmd === 'D' || cmd === 'R') {
-            const remove = cmd === 'D';
-            const list = remove ? visible : db.profiles.filter(p => p.hidden);
-            if (!list.length) { console.log(remove ? '没有可移出的账号' : '没有可恢复的账号'); continue; }
-            if (!remove) {
-              list.forEach((p, i) => {
-                const a = authMap[p.id];
-                const tag = a && a.ok ? `uid ${uidHint(a.uid)} ${a.nickname}` : '未登录';
-                console.log(`${i + 1}. ${p.name}  (${tag})`);
-              });
-            }
-            const p = list[Number(await ask('账号编号 > ')) - 1];
-            if (!p) throw Error('无效编号');
-            if (p === current) throw Error('请先切换到其他账号');
-            if (remove && !(await yes(`移出 ${p.name}？保留本地数据，随时可按 R 恢复 [y/N] `))) continue;
-            setHidden(p.id, remove);
-            log('INFO', `${remove ? 'Hidden' : 'Restored'} profile: ${p.name} (${p.id})`);
-            continue;
-          }
-
-          if (cmd === 'A') {
-            db = add((await ask('新账号备注（无空格、非符号开头，添加后设为默认）> ')) || '');
-          } else if (cmd === 'L') {
-            const pick = visible.length > 1 ? await ask('登录账号编号（回车使用当前配置，不切换默认）> ') : '';
-            const chosen = pick ? visible[Number(pick) - 1] : current;
-            if (!chosen) throw Error('无效编号');
-            db = { ...db, active: chosen.id };
+      try {
+        if (cmd === 'K') {
+          if (await settingsMenu(ask,fileCfg,configPath,log)) return true;
+          continue;
+        }
+        if (cmd === 'N' || cmd === 'M') {
+          const index = await ask('账号编号（回车取消）> ');
+          if (!index) continue;
+          const selected = visible[Number(index)-1];
+          if (!selected) throw Error('账号编号无效');
+          const value = await ask(selected.name + (cmd === 'N' ? ' · 新备注 > ' : ' · 移到第几位 > '));
+          if (!value) continue;
+          if (cmd === 'N') store.rename(selected.id,db.revision,value);
+          else store.move(selected.id,db.revision,Number(value));
+          continue;
+        }
+        if (cmd === 'P') {
+          const rules = db.projects || [];
+          rules.forEach((rule,i) => {
+            const target = db.profiles.find(p => p.id === rule.id);
+            console.log((i+1)+'. '+rule.dir+' → '+(target ? target.name + (target.hidden ? '（隐藏）' : '') : '不可用'));
+          });
+          const input = await ask('粘贴项目完整路径，或输入 -编号 解除绑定（回车返回）> ');
+          if (!input) continue;
+          if (/^-\d+$/.test(input)) {
+            const rule = rules[-Number(input)-1];
+            if (!rule) throw Error('绑定编号无效');
+            store.mapProject(rule.dir,null,db.revision);
           } else {
-            const p = visible[Number(cmd) - 1];
-            if (!p) throw Error('无效编号');
-            db = select(p.id);
+            const target = visible[Number(await ask('绑定到账号编号 > '))-1];
+            if (!target) throw Error('账号编号无效');
+            store.mapProject(input.replace(/^"|"$/g,''),target.id,db.revision);
           }
+          console.log('项目绑定已更新 · 仅影响新启动的 CLI');
+          continue;
+        }
+        if (cmd === 'B') { forceBalance = true; continue; }
 
-          const target = db.profiles.find(p => p.id === db.active);
-          const freshAuth = collectAuthState(db.profiles);
-          const targetSt = ensureAutoSignin(target, freshAuth.authMap[target.id], freshAuth.conflicts.get(target.id) || null, reg, { allowBind: true });
-          const targetBal = findBalance(balRes.accounts, targetSt);
-
-          console.log(`\n当前配置：${c.bold(target.name)}`);
-          console.log(describeEnsure(target, targetSt));
-          if (targetBal && !targetBal.ok) {
-            console.log(c.yellow(`余额/状态：${targetBal.error}`));
+        if (cmd === 'S') {
+          console.log(JSON.stringify(doctor(), null, 2));
+          console.log(`\n当前默认：${current.name}  (${home(current.id)})`);
+          const auth = authMap[current.id];
+          console.log(`绑定 UID：${current.boundUid ? uidHint(current.boundUid) : '未锁定'}  |  当前凭据 UID：${auth && auth.ok ? `${uidHint(auth.uid)} (${auth.nickname})` : '无'}`);
+          if (auth && auth.ok) {
+            console.log(`域名：${auth.domain || '-'}  |  上次刷新：${auth.lastRefresh ? formatLocalTime(auth.lastRefresh) : '-'}  |  过期：${auth.expiresAt ? formatLocalTime(auth.expiresAt) : '-'}`);
+            if (auth.logoutMarker) console.log(c.red(`登出标记：存在（${auth.logoutReason || 'logged-out'}）`));
+            const probe = probeAuthFile(auth.path);
+            if (probe) {
+              console.log(`在线探活：${probe.ok ? c.green(`正常（余额 ${probe.remaining}）`) : c.red(`${probe.status}: ${probe.error}`)}`);
+            }
+          } else {
+            console.log(`凭据文件：未就绪 (${profileAuthPath(current.id)})`);
           }
-
+          console.log(describeEnsure(current, states[current.id]));
           const procInfo = detectRunningProcesses();
-          printProcessWarnings(procInfo, c, '切号时');
-
-          launchLogin = cmd === 'L';
-          if (launchLogin) {
-            console.log(c.cyan('登录提示：请优先在浏览器无痕/隐私窗口打开登录链接，避免 Cookie 自动串成其他账号！'));
-            launch = true;
-          } else {
-            if (isProfileUnhealthy(targetSt, targetBal)) {
-              console.log(c.yellow('提醒：该配置当前状态异常，启动后可能需要执行 /login。'));
-            }
-            launch = await yes('现在启动 CodeBuddy？[Y/N] ');
+          printProcessWarnings(procInfo, c, '诊断时');
+          if (procInfo.ok && !procInfo.codebuddy.length && !procInfo.conflicts.length) {
+            console.log(c.green('进程检查：未发现冲突进程或残留 CodeBuddy 会话。'));
           }
-          break;
-        } catch (e) {
-          console.log(c.red(e.message));
+          const lastSignin = readLastSigninSummary();
+          if (lastSignin) console.log(`最近签到：${lastSignin}`);
+          console.log(`运行日志：${logFile}`);
+          continue;
         }
-      }
 
-      if (launch) {
-        console.log('提示：首次登录或切换登录身份，请在 CLI 内输入 /login。');
-        const post = await launchAndSync(db.active, launchLogin);
-        if (post.ensure) {
-          console.log('\n' + describeEnsure(post.profile || db.profiles.find(p => p.id === db.active), post.ensure));
-          if (post.ensure.blockedReason === 'duplicate_uid') {
-            console.log(c.red('请勿让两个配置共享同一账号，建议重启并改用无痕窗口重新 /login 为正确账号。'));
-          } else if (post.ensure.blockedReason === 'uid_mismatch' && post.profile && post.auth && post.auth.ok) {
-            const okUpdate = await yes(`检测到「${post.profile.name}」登录成了新账号「${post.auth.nickname}」（uid ${uidHint(post.auth.uid)}），是否更新绑定（自动模式将同步签到）？[y/N] `);
-            if (okUpdate) {
-              const fresh = load();
-              const fp = fresh.profiles.find(x => x.id === post.profile.id);
-              const { authMap, conflicts } = collectAuthState(fresh.profiles);
-              if (!fp || conflicts.get(fp.id)) {
-                console.log(c.red('该账号与另一个配置撞号，已取消更新绑定。'));
-              } else {
-                if (!authMap[fp.id].ok || authMap[fp.id].uid !== post.auth.uid) throw Error('账号已变化，请重试');
-                bindIdentity(fp.id, post.auth.uid, post.profile.boundUid);
-                fp.boundUid = post.auth.uid;
-                const r = ensureAutoSignin(fp, authMap[fp.id], null, loadAutoRegistry(), { allowBind: true, allowUidChange: true });
-                console.log(describeEnsure(fp, r));
-              }
+        if (cmd === 'D' || cmd === 'R') {
+          const remove = cmd === 'D';
+          const list = remove ? visible : db.profiles.filter(p => p.hidden);
+          if (!list.length) { console.log(remove ? '没有可移出的账号' : '没有可恢复的账号'); continue; }
+          if (!remove) {
+            list.forEach((p, i) => {
+              const a = authMap[p.id];
+              const tag = a && a.ok ? `uid ${uidHint(a.uid)} ${a.nickname}` : '未登录';
+              console.log(`${i + 1}. ${p.name}  (${tag})`);
+            });
+          }
+          const p = list[Number(await ask('账号编号 > ')) - 1];
+          if (!p) throw Error('无效编号');
+          if (p === current) throw Error('请先切换到其他账号');
+          if (remove && !(await yes(`移出 ${p.name}？保留本地数据，随时可按 R 恢复 [y/N] `))) continue;
+          setHidden(p.id, remove);
+          log('INFO', `${remove ? 'Hidden' : 'Restored'} profile: ${p.name} (${p.id})`);
+          continue;
+        }
+
+        if (cmd === 'A') {
+          db = add((await ask('新账号备注（无空格、非符号开头，添加后设为默认）> ')) || '');
+        } else if (cmd === 'L') {
+          const pick = visible.length > 1 ? await ask('登录账号编号（回车使用当前配置，不切换默认）> ') : '';
+          const chosen = pick ? visible[Number(pick) - 1] : current;
+          if (!chosen) throw Error('无效编号');
+          db = { ...db, active: chosen.id };
+        } else {
+          const p = visible[Number(cmd) - 1];
+          if (!p) throw Error('无效编号');
+          db = select(p.id);
+        }
+
+        const target = db.profiles.find(p => p.id === db.active);
+        const freshAuth = collectAuthState(db.profiles);
+        const targetSt = ensureAutoSignin(target, freshAuth.authMap[target.id], freshAuth.conflicts.get(target.id) || null, reg, { allowBind: true });
+        const targetBal = findBalance(balRes.accounts, targetSt);
+
+        console.log(`\n当前配置：${c.bold(target.name)}`);
+        console.log(describeEnsure(target, targetSt));
+        if (targetBal && !targetBal.ok) {
+          console.log(c.yellow(`余额/状态：${targetBal.error}`));
+        }
+
+        const procInfo = detectRunningProcesses();
+        printProcessWarnings(procInfo, c, '切号时');
+
+        launchLogin = cmd === 'L';
+        if (launchLogin) {
+          console.log(c.cyan('登录提示：请优先在浏览器无痕/隐私窗口打开登录链接，避免 Cookie 自动串成其他账号！'));
+          launch = true;
+        } else {
+          if (isProfileUnhealthy(targetSt, targetBal)) {
+            console.log(c.yellow('提醒：该配置当前状态异常，启动后可能需要执行 /login。'));
+          }
+          launch = await yes('现在启动 CodeBuddy？[Y/N] ');
+        }
+        break;
+      } catch (e) {
+        console.log(c.red(e.message));
+      }
+    }
+
+    if (launch) {
+      console.log('提示：首次登录或切换登录身份，请在 CLI 内输入 /login。');
+      const post = await launchAndSync(db.active, launchLogin);
+      if (post.ensure) {
+        console.log('\n' + describeEnsure(post.profile || db.profiles.find(p => p.id === db.active), post.ensure));
+        if (post.ensure.blockedReason === 'duplicate_uid') {
+          console.log(c.red('请勿让两个配置共享同一账号，建议重启并改用无痕窗口重新 /login 为正确账号。'));
+        } else if (post.ensure.blockedReason === 'uid_mismatch' && post.profile && post.auth && post.auth.ok) {
+          const okUpdate = await yes(`检测到「${post.profile.name}」登录成了新账号「${post.auth.nickname}」（uid ${uidHint(post.auth.uid)}），是否更新绑定（自动模式将同步签到）？[y/N] `);
+          if (okUpdate) {
+            const fresh = load();
+            const fp = fresh.profiles.find(x => x.id === post.profile.id);
+            const { authMap, conflicts } = collectAuthState(fresh.profiles);
+            if (!fp || conflicts.get(fp.id)) {
+              console.log(c.red('该账号与另一个配置撞号，已取消更新绑定。'));
             } else {
-              console.log(c.yellow('已保留原绑定。下次请用正确账号重新 /login。'));
+              if (!authMap[fp.id].ok || authMap[fp.id].uid !== post.auth.uid) throw Error('账号已变化，请重试');
+              bindIdentity(fp.id, post.auth.uid, post.profile.boundUid);
+              fp.boundUid = post.auth.uid;
+              const r = ensureAutoSignin(fp, authMap[fp.id], null, loadAutoRegistry(), { allowBind: true, allowUidChange: true });
+              console.log(describeEnsure(fp, r));
             }
+          } else {
+            console.log(c.yellow('已保留原绑定。下次请用正确账号重新 /login。'));
           }
         }
-        process.exitCode = post.code;
       }
-    } finally {
-      rl.close();
+      process.exitCode = post.code;
     }
   }
 
   return {
     root,
+    menuSession,
+    projectAccount,
     profilesFile,
     logFile,
     alertStateFile,
@@ -654,6 +727,7 @@ if (require.main === module) {
   } else {
     try {
       const db = app.load();
+      if (cmd === 'run') db.active = app.projectAccount(db,process.cwd());
       if (cmd === 'repair') {
         if (!db.profiles.some(p => p.id === process.argv[3] && !p.hidden)) throw Error('账号不可用');
         db.active = process.argv[3];

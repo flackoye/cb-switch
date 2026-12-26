@@ -62,6 +62,8 @@ namespace CBSwitchTray
         public long updatedAt { get; set; }
         public bool fromCache { get; set; }
         public string signinMode { get; set; }
+        public string theme { get; set; }
+        public int refreshMinutes { get; set; }
         public int counted { get; set; }
         public string error { get; set; }
         public ProfileRow[] profiles { get; set; }
@@ -231,6 +233,7 @@ namespace CBSwitchTray
         private readonly TextBlock _refreshLabel;
         private readonly Action _onRefresh;
         private readonly Action _onOpenCli;
+        private readonly Action<ProfileRow> _onRename;
         private readonly Action<ProfileRow> _onSelectProfile;
         private readonly Action _onHidden;
         private readonly DispatcherTimer _flashTimer;
@@ -243,10 +246,11 @@ namespace CBSwitchTray
         private bool _isRefreshing = false;
         public int LastHideTick { get; private set; }
 
-        public TrayPopupWindow(string iconPath, Action onRefresh, Action onOpenCli, Action<ProfileRow> onSelectProfile, Action onHidden)
+        public TrayPopupWindow(string iconPath, Action onRefresh, Action onOpenCli, Action<ProfileRow> onSelectProfile, Action<ProfileRow> onRename, Action onHidden)
         {
             _onRefresh = onRefresh;
             _onOpenCli = onOpenCli;
+            _onRename = onRename;
             _onSelectProfile = onSelectProfile;
             _onHidden = onHidden;
             LastHideTick = Environment.TickCount - 10000;
@@ -686,7 +690,7 @@ namespace CBSwitchTray
             if (data.updatedAt > 0)
             {
                 var dt = DateTimeOffset.FromUnixTimeMilliseconds(data.updatedAt).ToLocalTime().DateTime;
-                _baseFooterText = dt.ToString("HH:mm") + " 更新";
+                _baseFooterText = dt.ToString(dt.Date == DateTime.Today ? "HH:mm" : "MM-dd HH:mm") + (data.fromCache ? " 缓存" : " 更新");
             }
             else
             {
@@ -780,6 +784,12 @@ namespace CBSwitchTray
                 RenderTransformOrigin = new MediaPoint(0.5, 0.5),
                 Opacity = staggerIndex >= 0 ? 0 : 1
             };
+
+            string detail = r.name + " · " + BuildSubText(r, isBad, isLow);
+            if (r.sampledAt > 0) detail += "\n余额记录  " + DateTimeOffset.FromUnixTimeMilliseconds(r.sampledAt).ToLocalTime().ToString("MM-dd HH:mm:ss");
+            if (r.blockedReason == "uid_mismatch" || r.blockedReason == "duplicate_uid") detail += "\n终端按 L 修复登录";
+            card.ToolTip = detail + "\n右键在终端改名";
+            card.MouseRightButtonUp += (s, e) => { e.Handled = true; HideAnimated(); _onRename(r); };
 
             var cardBg = new Border
             {
@@ -875,6 +885,8 @@ namespace CBSwitchTray
 
             nameLine.Children.Add(new TextBlock
             {
+                MaxWidth = r.active ? 87 : 124,
+                TextTrimming = TextTrimming.CharacterEllipsis,
                 Text = r.name,
                 FontFamily = Palette.SerifFont,
                 FontSize = 14.5,
@@ -1166,6 +1178,7 @@ namespace CBSwitchTray
         private StatusPayload _lastPayload;
         private FileSystemWatcher _rootWatcher;
         private FileSystemWatcher _binWatcher;
+        private FileSystemWatcher _settingsWatcher;
         private FileSystemWatcher _signinWatcher;
         private DispatcherTimer _debounceTimer;
         private long _generation;
@@ -1212,7 +1225,7 @@ namespace CBSwitchTray
                 : (cfg != null && !string.IsNullOrEmpty(cfg.nodeExe)) ? cfg.nodeExe
                 : FindNodeOnPath();
 
-            if (cfg == null || (cfg.signinMode != "auto" && cfg.signinMode != "read")) _autoSigninDir = null;
+
             if (File.Exists(_iconPath))
             {
                 try
@@ -1318,7 +1331,7 @@ namespace CBSwitchTray
         {
             if (_popup == null)
             {
-                _popup = new TrayPopupWindow(_iconPath, TriggerRefreshAsync, OpenCli, RequestSwitchProfile, TrimMemory);
+                _popup = new TrayPopupWindow(_iconPath, TriggerRefreshAsync, OpenCli, RequestSwitchProfile, RenameInTerminal, TrimMemory);
                 _popup.SetRefreshing(_refreshInFlight);
             }
             return _popup;
@@ -1380,7 +1393,8 @@ namespace CBSwitchTray
 
             _menu = new Forms.ContextMenuStrip();
             _menu.Items.Add("刷新余额", null, (s, ev) => TriggerRefreshAsync());
-            _menu.Items.Add("打开 CB Switch", null, (s, ev) => OpenCli());
+            _menu.Items.Add("账号管理", null, (s, ev) => OpenCli());
+            _menu.Items.Add("终端设置", null, (s, ev) => OpenCli("settings"));
             _autostartItem = new Forms.ToolStripMenuItem("开机自启") { CheckOnClick = false };
             _autostartItem.Click += (s, ev) => ToggleAutostart();
             _menu.Items.Add(_autostartItem);
@@ -1418,7 +1432,7 @@ namespace CBSwitchTray
                 var popup = EnsurePopup();
                 popup.ShowNearTray(_lastPayload);
                 if (_lastPayload == null || !_lastPayload.ok || (_lastPayload.signinMode == "auto" &&
-                    (_lastPayload.updatedAt <= 0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _lastPayload.updatedAt > 300000)))
+                    (_lastPayload.updatedAt <= 0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _lastPayload.updatedAt > 60000L * Math.Max(1, _lastPayload.refreshMinutes))))
                 {
                     TriggerRefreshAsync();
                 }
@@ -1428,6 +1442,7 @@ namespace CBSwitchTray
             _debounceTimer.Tick += (s, ev) =>
             {
                 _debounceTimer.Stop();
+                UpdateSigninWatcher();
                 if (!_switchInFlight && _pendingSwitchTarget == null)
                 {
                     ReloadCachedAsync(false);
@@ -1435,6 +1450,13 @@ namespace CBSwitchTray
             };
             SetupWatchers();
             ReloadCachedAsync(false);
+        }
+
+        private static bool UseLight(StatusPayload data)
+        {
+            if (data != null && data.theme == "light") return true;
+            if (data != null && data.theme == "dark") return false;
+            return Palette.ReadWindowsAppsUseLight();
         }
 
         private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
@@ -1445,7 +1467,7 @@ namespace CBSwitchTray
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (_exitRequested) return;
-                bool light = Palette.ReadWindowsAppsUseLight();
+                bool light = UseLight(_lastPayload);
                 if (light != Palette.IsLight)
                 {
                     Palette.ApplyTheme(light);
@@ -1457,12 +1479,23 @@ namespace CBSwitchTray
 
         private void SetupWatchers()
         {
+            _settingsWatcher = MakeWatcher(_binDir, "config.json");
             _rootWatcher = MakeWatcher(_rootDir, "profiles.json");
             _binWatcher = MakeWatcher(_binDir, "balance-cache.json");
-            if (Directory.Exists(_autoSigninDir))
+            UpdateSigninWatcher();
+        }
+
+        private void UpdateSigninWatcher()
+        {
+            TrayConfig cfg = LoadConfig(IOPath.Combine(_binDir, "config.json"));
+            bool enabled = cfg != null && (cfg.signinMode == "auto" || cfg.signinMode == "read");
+            if (!enabled && _signinWatcher != null)
             {
-                _signinWatcher = MakeWatcher(_autoSigninDir, "signin.log");
+                _signinWatcher.Dispose();
+                _signinWatcher = null;
             }
+            if (enabled && _signinWatcher == null && Directory.Exists(_autoSigninDir))
+                _signinWatcher = MakeWatcher(_autoSigninDir, "signin.log");
         }
 
         private FileSystemWatcher MakeWatcher(string dir, string filter)
@@ -1671,6 +1704,11 @@ namespace CBSwitchTray
         private void ApplyPayload(StatusPayload data, bool animate)
         {
             if (data != null && data.ok && _lastPayload != null && data.revision < _lastPayload.revision) return;
+            if (data != null && data.ok && UseLight(data) != Palette.IsLight)
+            {
+                Palette.ApplyTheme(UseLight(data));
+                if (_popup != null) _popup.ApplyCurrentTheme(null);
+            }
             _lastPayload = data;
             if (_popup != null && _popup.IsVisible)
             {
@@ -1761,7 +1799,15 @@ namespace CBSwitchTray
             }
         }
 
-        private void OpenCli()
+        private void RenameInTerminal(ProfileRow row)
+        {
+            if (System.Text.RegularExpressions.Regex.IsMatch(row.id, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,47}\z"))
+                OpenCli("rename " + row.id);
+        }
+
+        private void OpenCli() { OpenCli(""); }
+
+        private void OpenCli(string arguments)
         {
             try
             {
@@ -1769,6 +1815,7 @@ namespace CBSwitchTray
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = _cbpickCmd,
+                    Arguments = arguments,
                     WorkingDirectory = IOPath.Combine(_rootDir, "workspace"),
                     UseShellExecute = true
                 });
@@ -1780,6 +1827,7 @@ namespace CBSwitchTray
         {
             _exitRequested = true;
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            if (_settingsWatcher != null) _settingsWatcher.Dispose();
             if (_rootWatcher != null) _rootWatcher.Dispose();
             if (_binWatcher != null) _binWatcher.Dispose();
             if (_signinWatcher != null) _signinWatcher.Dispose();

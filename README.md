@@ -22,13 +22,13 @@
 ## 一键安装
 
 ### 方式一：单文件安装向导（推荐，双击全自动）
-前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.2.0.exe`**，双击按向导勾选即可自动完成：
+前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.3.0.exe`**，双击按向导勾选即可自动完成：
 - 安装预编译 `cb_tray.exe` 与 CLI 脚本到 `%LOCALAPPDATA%\CBSwitch`（无需管理员权限）
 - 初始化 `profiles.json`、配置用户 `PATH`、创建桌面/开始菜单快捷方式、开启托盘自启
 - **可选一键联动**：勾选后自动从 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 官方 GitHub 下载固定版本 `850f247`，验证 SHA-256，保留 MIT 许可证并配置定时签到与掉线告警
 
 ### 方式二：绿色版 `.zip` / 源码安装
-- 绿色版：下载 `cb-switch-v1.2.0-win-x64.zip` → 解压 → 双击 `install.cmd`
+- 绿色版：下载 `cb-switch-v1.3.0-win-x64.zip` → 解压 → 双击 `install.cmd`
 - 源码版：
 ```powershell
 git clone https://github.com/flackoye/cb-switch.git
@@ -44,6 +44,21 @@ cd cb-switch
 - **安全隔离切号**：原子写盘 + 硬防撞号（重复 `uid` / `boundUid` 校验）+ `S` 一键诊断 + 直启 `codebuddy` 零 stdout 污染。
 - **极简纸感托盘**：浅/深色自动跟随 Win11、切换确认后更新当前账号、右键直切与自启开关；强制软件渲染，**不加载 GPU 驱动**，闲置极低内存。
 - **可选签到告警**：`watch` 操作只读取本地日志和余额缓存，掉线（401）/ 低余额 / 漏签弹 Windows Toast。
+
+## 终端快捷键
+
+点击托盘里的「终端」或运行 `cbpick`。输入数字切换默认账号。原有的添加、隐藏、恢复、登录、余额和诊断键位保持不变。
+
+| 按键 | 功能 |
+|---|---|
+| N | 改本地备注，保留原目录、签到名与身份。右键托盘卡片也可直接改名 |
+| M | 将账号移到指定位置，终端和托盘同步排序 |
+| P | 粘贴项目文件夹完整路径并选择账号。输入 `-编号` 解除绑定 |
+| K | 设置主题、打开托盘时的余额刷新间隔、低余额阈值、通知和签到模式 |
+
+从绑定目录或其子目录启动 `codebuddy` 时使用对应账号。嵌套项目优先匹配最近的目录。映射保存在本机 `profiles.json`，全局默认账号保持原样。若绑定账号已隐藏，启动会提示解除或修改绑定。已有会话保持原身份。
+
+主题默认跟随系统。自动刷新只在自动联动模式打开托盘时检查，默认间隔 5 分钟。通知开关控制本工具的签到与余额提醒。签到模式只控制已有联动，初次安装签到组件与注册任务仍使用安装向导。
 
 ## 联动自动签到（可选）
 

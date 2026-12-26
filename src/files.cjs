@@ -1,4 +1,5 @@
 'use strict';
+const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 
@@ -54,4 +55,42 @@ function atomicWriteJson(filePath, obj) {
   }
 }
 
-module.exports = { sleepSync, uidHint, formatLocalTime, formatLocalDate, atomicWriteJson };
+// Publish a non-empty directory. A stale owner can only remove its own unique marker.
+function withLock(file, log, action) {
+  const lock = file + '.lock';
+  const owner = process.pid + '-' + crypto.randomUUID();
+  const stage = lock + '.' + owner;
+  const deadline = Date.now() + 3000;
+  fs.mkdirSync(stage);
+  fs.writeFileSync(path.join(stage, owner), '');
+  let held = false;
+  try {
+    for (;;) {
+      try { fs.renameSync(stage, lock); held = true; break; }
+      catch (e) {
+        if (!['EEXIST','ENOTEMPTY','EPERM','EACCES','EBUSY'].includes(e.code)) throw e;
+        if (Date.now() >= deadline) throw Error('其他进程正在写入配置，请稍后重试');
+        try {
+          const files = fs.readdirSync(lock);
+          if (!files.length) fs.rmdirSync(lock);
+          else if (files.length === 1 && /^\d+-[a-f0-9-]+$/.test(files[0])) {
+            try { process.kill(Number(files[0].split('-')[0]), 0); }
+            catch (dead) {
+              if (dead.code === 'ESRCH') fs.unlinkSync(path.join(lock, files[0]));
+            }
+          }
+        } catch (retry) { if (!['ENOENT','ENOTEMPTY','EPERM','EACCES'].includes(retry.code)) throw retry; }
+        sleepSync(30);
+      }
+    }
+    return action();
+  } finally {
+    const dir = held ? lock : stage;
+    fs.unlinkSync(path.join(dir, owner));
+    try { fs.rmdirSync(dir); } catch (e) {
+      if (!['ENOENT','ENOTEMPTY'].includes(e.code)) log('WARN', 'Lock cleanup: ' + e.code);
+    }
+  }
+}
+
+module.exports = { withLock, uidHint, formatLocalTime, formatLocalDate, atomicWriteJson };

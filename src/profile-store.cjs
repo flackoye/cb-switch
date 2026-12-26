@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { sleepSync, atomicWriteJson, uidHint } = require('./files.cjs');
+const { withLock, atomicWriteJson, uidHint } = require('./files.cjs');
 const { validateProfileName, validateProfileId, detectUidConflicts, assertIdentity } = require('./identity.cjs');
 
 const AUTH_RELATIVE = ['AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth', 'Tencent-Cloud.coding-copilot.info'];
@@ -95,34 +95,8 @@ function createProfileStore({ root, profilesFile, log }) {
     }
   }
 
-  // Publish a non-empty directory. A stale owner can only remove its own unique marker.
   function mutate(change) {
-    const lock = profilesFile + '.lock';
-    const owner = process.pid + '-' + crypto.randomUUID();
-    const stage = lock + '.' + owner;
-    const deadline = Date.now() + 3000;
-    fs.mkdirSync(stage);
-    fs.writeFileSync(path.join(stage, owner), '');
-    let held = false;
-    try {
-      for (;;) {
-        try { fs.renameSync(stage, lock); held = true; break; }
-        catch (e) {
-          if (!['EEXIST','ENOTEMPTY','EPERM','EACCES','EBUSY'].includes(e.code)) throw e;
-          if (Date.now() >= deadline) throw Error('其他进程正在修改账号清单，请稍后重试');
-          try {
-            const files = fs.readdirSync(lock);
-            if (!files.length) fs.rmdirSync(lock);
-            else if (files.length === 1 && /^\d+-[a-f0-9-]+$/.test(files[0])) {
-              try { process.kill(Number(files[0].split('-')[0]), 0); }
-              catch (dead) {
-                if (dead.code === 'ESRCH') fs.unlinkSync(path.join(lock, files[0]));
-              }
-            }
-          } catch (retry) { if (!['ENOENT','ENOTEMPTY','EPERM','EACCES'].includes(retry.code)) throw retry; }
-          sleepSync(30);
-        }
-      }
+    return withLock(profilesFile, log, () => {
       const db = load();
       const previous = JSON.stringify(db);
       change(db);
@@ -132,13 +106,7 @@ function createProfileStore({ root, profilesFile, log }) {
         atomicWriteJson(profilesFile, db);
       }
       return db;
-    } finally {
-      const dir = held ? lock : stage;
-      fs.unlinkSync(path.join(dir, owner));
-      try { fs.rmdirSync(dir); } catch (e) {
-        if (!['ENOENT','ENOTEMPTY'].includes(e.code)) log('WARN', 'Lock cleanup: ' + e.code);
-      }
-    }
+    });
   }
 
   function select(id) {
@@ -171,9 +139,62 @@ function createProfileStore({ root, profilesFile, log }) {
     });
   }
 
+  function edit(id, revision, change) {
+    return mutate(db => {
+      const p = db.profiles.find(x => x.id === id && !x.hidden);
+      if (!p || (db.revision || 0) !== (revision || 0)) throw Error('清单已变化，请按新编号操作');
+      change(db, p);
+    });
+  }
+
+  function reservedNames(db, except) {
+    return db.profiles.filter(p => p.id !== except)
+      .flatMap(p => p.originalName ? [p, { name:p.originalName }] : [p]);
+  }
+
+  function rename(id, revision, newName) {
+    return edit(id, revision, (db, p) => {
+      const result = validateProfileName(newName, reservedNames(db, id));
+      if (!result.ok) throw Error(result.error);
+      // Both the project links and the upstream account key must survive a local rename.
+      p.originalName ??= p.name;
+      p.name = result.name;
+    });
+  }
+
+  function move(id, revision, position) {
+    return edit(id, revision, (db, p) => {
+      const visible = db.profiles.filter(x => !x.hidden);
+      if (!Number.isInteger(position) || position < 1 || position > visible.length) throw Error('位置无效');
+      visible.splice(visible.indexOf(p), 1);
+      visible.splice(position - 1, 0, p);
+      let index = 0;
+      db.profiles = db.profiles.map(x => x.hidden ? x : visible[index++]);
+    });
+  }
+
+  function mapProject(folder, id, revision) {
+    if (!path.isAbsolute(folder)) throw Error('请粘贴项目的完整路径');
+    const dir = path.normalize(folder).replace(/[\\/]+$/, '') + path.sep;
+    return mutate(db => {
+      if ((db.revision || 0) !== (revision || 0)) throw Error('清单已变化，请重试');
+      const others = (db.projects || []).filter(x => x.dir.toLowerCase() !== dir.toLowerCase());
+      if (id) {
+        if (!fs.statSync(dir).isDirectory()) throw Error('项目目录不存在');
+        const profile = db.profiles.find(p => p.id === id && !p.hidden);
+        if (!profile) throw Error('账号不可用');
+        check(id);
+        const {authMap,conflicts} = collectAuthState(db.profiles);
+        assertIdentity(profile,authMap[id],conflicts.get(id));
+        others.push({dir,id});
+      }
+      db.projects = others;
+    });
+  }
+
   function add(rawName) {
     return mutate(db => {
-      const v = validateProfileName(rawName, db.profiles);
+      const v = validateProfileName(rawName, reservedNames(db));
       if (!v.ok) throw Error(v.error);
       const id = 'id-' + crypto.randomUUID().replaceAll('-', '');
       fs.mkdirSync(home(id));
@@ -190,7 +211,7 @@ function createProfileStore({ root, profilesFile, log }) {
     return { authMap, conflicts };
   }
 
-  return { home, profileAuthPath, readProfileAuth, collectAuthState, load, check, select, add, setHidden, bindIdentity };
+  return { home, profileAuthPath, readProfileAuth, collectAuthState, load, check, select, add, setHidden, bindIdentity, rename, move, mapProject };
 }
 
 module.exports = { createProfileStore };

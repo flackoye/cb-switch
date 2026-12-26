@@ -1,4 +1,5 @@
 'use strict';
+const { preferences } = require('./preferences.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const cp = require('node:child_process');
@@ -260,7 +261,7 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
     if (mode === 'read') return { loggedIn:true, uid:auth.uid, linked:false, skipped:'read' };
 
     // 新 UID 首次绑定：先检查名字是否和另一个不同 UID 冲突
-    let bindName = String(p.name || '').trim();
+    let bindName = String(p.originalName || p.name || '').trim();
     if (!ACCOUNT_NAME_RE.test(bindName) || RESERVED_ACCOUNT_NAMES.has(bindName.toLowerCase())) {
       bindName = `acct-${String(p.id).replace(/[^A-Za-z0-9]/g, '').slice(0, 8)}`;
     }
@@ -293,7 +294,8 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
   }
 
   function checkLowBalance(list, registryOk) {
-    const threshold = Number(process.env.CB_BALANCE_ALERT_THRESHOLD) > 0 ? Number(process.env.CB_BALANCE_ALERT_THRESHOLD) : 10;
+    const { threshold, notifications } = preferences(fileCfg);
+    if (!notifications) return;
     let prev = {};
     try { prev = JSON.parse(fs.readFileSync(alertStateFile, 'utf8')); } catch {}
     const { next, alerts } = computeLowBalanceState(prev, list, threshold, registryOk, Date.now());
@@ -373,7 +375,7 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
   }
 
   function watchAlerts() {
-    if (mode !== 'auto') return { alerts: 0, checked: 0 };
+    if (mode !== 'auto' || !preferences(fileCfg).notifications) return { alerts: 0, checked: 0 };
     const reg = loadAutoRegistry();
     const signinByAcct = parseSigninStatus(reg);
     const balanceCache = readBalanceCache();

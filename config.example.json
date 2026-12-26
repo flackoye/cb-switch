@@ -1,4 +1,8 @@
 {
+  "theme": "system",
+  "refreshMinutes": 5,
+  "threshold": 10,
+  "notifications": true,
   "signinMode": "off",
   "autoSigninDir": "",
   "codebuddyEntry": "",

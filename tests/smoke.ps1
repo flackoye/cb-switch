@@ -11,6 +11,9 @@ try {
     $status = & node "$root\bin\buddy.cjs" status-json --cached | ConvertFrom-Json
     if (!$status.ok -or $status.updatedAt -ne 0 -or $status.active -ne 'default') { throw 'Bad initial status' }
 
+    "1`ndark`nQ" | & "$root\bin\cbpick.cmd" settings | Out-Null
+    $settings = Get-Content -Raw -LiteralPath "$root\bin\config.json" | ConvertFrom-Json
+    if ($settings.theme -ne 'dark') { throw 'Terminal settings launcher failed' }
     # Exercise the real compiled process runner without starting a tray instance.
     $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$root\bin\cb_tray.exe"))
     $type = $assembly.GetType('CBSwitchTray.TrayApp', $true)

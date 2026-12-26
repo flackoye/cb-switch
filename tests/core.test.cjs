@@ -180,3 +180,59 @@ test('invalid config blocks updates and doctor reports failure', t=>{
   assert.equal(JSON.parse(run(['set-active','a']).stdout).ok,false);
   assert.equal(app.load().active,b);
 });
+
+test('terminal rename and reorder keep IDs, UID, upstream key and active profile', t=>{
+  const {app,run,login} = fixture(t);
+  const id=app.add('work').active;
+  login(id,'u');
+  app.bindIdentity(id,'u',undefined);
+  const r=run(['menu'],'N\n2\nteam\nM\n2\n1\nN\n1\na\nQ\n');
+  assert.equal(r.status,0,r.stderr);
+  const db=app.load();
+  assert.equal(db.active,id);
+  assert.throws(()=>app.add('work'));
+  assert.deepEqual(db.profiles[0],{id,name:'team',originalName:'work',boundUid:'u'});
+  assert.equal(JSON.parse(run(['status-json','--cached']).stdout).profiles[0].name,'team');
+});
+
+test('settings preserve custom fields, reload immediately and reject unsafe values', t=>{
+  const {bin,run}=fixture(t,{other:24});
+  const r=run(['menu','settings'],'1\ndark\nK\n2\n12\nK\n3\n25\nK\n4\noff\nK\n5\nread\nK\n2\n-1\nQ\n');
+  assert.equal(r.status,0,r.stderr);
+  const cfg=JSON.parse(fs.readFileSync(path.join(bin,'config.json')));
+  assert.deepEqual(cfg,{other:24,theme:'dark',refreshMinutes:12,threshold:25,notifications:false,signinMode:'read'});
+  const view=JSON.parse(run(['status-json','--cached']).stdout);
+  assert.equal(view.theme,'dark');
+  assert.equal(view.refreshMinutes,12);
+  assert.equal(view.threshold,25);
+});
+
+test('CLI uses nearest mapped project and refuses hidden accounts without changing default',t=>{
+  const {app,base,run,env,bin}=fixture(t);
+  const id=app.add('work').active;
+  const parent=path.join(base,'team'), child=path.join(parent,'docs');
+  fs.mkdirSync(child,{recursive:true});
+  const other=path.join(base,'teamx');
+  fs.mkdirSync(other);
+  const result=run(['menu'],'P\n'+parent+'\n1\nP\n'+child+'\n2\nQ\n');
+  assert.equal(result.status,0,result.stderr);
+  fs.writeFileSync(env.CB_CODEBUDDY_ENTRY,"console.log(require('node:path').basename(process.env.USERPROFILE))");
+  const start=cwd=>cp.spawnSync(process.execPath,[path.join(bin,'buddy.cjs'),'run','-p','hi'],{cwd,env,encoding:'utf8',timeout:5000});
+  assert.equal(start(parent).stdout.trim(),'a');
+  assert.equal(start(other).stdout.trim(),id);
+  assert.equal(start(child).stdout.trim(),id);
+  app.setHidden('a',true);
+  assert.equal(start(parent).status,1);
+  assert.equal(app.load().active,id);
+  assert.equal(run(['menu'],'P\n-1\nQ\n').status,0);
+  assert.equal(start(parent).stdout.trim(),id);
+});
+
+test('card shortcut targets stable ID, without switching default', t=>{
+  const {app,run}=fixture(t);
+  const active=app.add('second').active;
+  const r=run(['menu','rename','a'],'first\nQ\n');
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(app.load().profiles[0].name,'first');
+  assert.equal(app.load().active,active);
+});

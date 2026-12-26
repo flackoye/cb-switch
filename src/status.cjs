@@ -1,4 +1,5 @@
 'use strict';
+const { preferences } = require('./preferences.cjs');
 const { identityReason } = require('./identity.cjs');
 
 function findBalance(list, state) {
@@ -7,8 +8,8 @@ function findBalance(list, state) {
 }
 
 // Rendering clients share a single identity, health and accounting decision.
-function summarize(db, authMap, conflicts, states, balances, signin, mode) {
-  const threshold = Number(process.env.CB_BALANCE_ALERT_THRESHOLD) > 0 ? Number(process.env.CB_BALANCE_ALERT_THRESHOLD) : 10;
+function summarize(db, authMap, conflicts, states, balances, signin, mode, cfg) {
+  const { threshold, refreshMinutes, theme } = preferences(cfg || {});
   const counted = new Set();
   const linked = new Set();
   let signed = 0;
@@ -54,7 +55,7 @@ function summarize(db, authMap, conflicts, states, balances, signin, mode) {
     };
   });
   return {
-    schemaVersion:2, ok:true, active:db.active, revision:db.revision || 0,
+    schemaVersion:2, refreshMinutes, theme, ok:true, active:db.active, revision:db.revision || 0,
     total:counted.size ? Math.round(total * 100) / 100 : null, counted:counted.size,
     linked:linked.size, signed, signinMode:mode, updatedAt:profiles.reduce((ts,p) => Math.max(ts,p.sampledAt),0),
     fromCache:Boolean(balances.fromCache), error:balances.error || '', threshold, profiles,

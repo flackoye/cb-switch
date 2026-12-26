@@ -26,7 +26,7 @@ function fixture(keys) {
 }
 
 test('navigation and cancelled drafts never write, current check stays on the saved row',async()=>{
-  const f=fixture(['down','tab','return','down','escape','up','return','return','down','escape','escape','escape']);
+  const f=fixture(['down','tab','right','down','left','tab','escape']);
   await f.run();
   assert.deepEqual(f.writes,[]);
   assert.equal(f.views[1].index,1);
@@ -41,21 +41,22 @@ test('account, position and project use the highlighted id and revision',async()
   assert.deepEqual(f.writes,[['b',7,1],'b',['C:\\test','b',7]]);
 });
 test('all five settings work from arrows alone',async()=>{
-  const f=fixture(['tab','return','down','return',
-    ...Array(4).fill(['down','return','down','return']).flat(),'escape','escape']);
+  const f=fixture(['tab','right','return',
+    ...Array(4).fill(['down','right','return']).flat(),'escape','escape']);
   await f.run();
   assert.deepEqual(f.writes,[['signinMode','read'],['theme','light'],['refreshMinutes',10],['threshold',20],['notifications',false]]);
 });
 test('ANSI key sequences, redraw and cleanup with a raw stream',async()=>{
   const f=fixture([]);
   const input=new PassThrough(), output=new PassThrough();
+  Object.assign(output,{isTTY:true,columns:96,rows:30});
   const modes=[];
   input.setRawMode=v=>modes.push(v);
   let buf='';
   output.on('data',chunk=>{buf+=chunk.toString();});
   const run=start(()=>f.app,[],screen(input,output));
   output.emit('resize');
-  input.write('kqls\t\x1b[B\r\x1b[B\r\x03');
+  input.write('kqls\t\x1b[B\x1b[C\r\x03');
   await run;
   assert.deepEqual(f.writes,[['theme','light']]);
   assert.deepEqual(modes,[true,false]);
@@ -72,23 +73,31 @@ test('CJK clipping, control removal and short screen scrolling',async()=>{
   assert.ok(text.split('\r\n').length<=10);
 });
 
-test('ribbon keeps its transparent center, blue and violet halves and aligned borders',async()=>{
+test('header uses original motion frame and remains aligned in both sizes',async()=>{
   const f=fixture(['escape']);
   await f.run();
-  for (const [rows,height] of [[22,5],[26,7]]) {
-    const rgb=render(f.views[0],88,rows,true);
-    const head=rgb.split('\r\n').slice(1,height+1);
-    assert.match(head[0],/38;2;51;196;239/);
-    assert.match(head.at(-1),/103;90;252/);
-    assert.match(head.join(''),/48;2;/);
-    const mono=render(f.views[0],88,rows,false).split('\r\n').slice(1,height+1);
+  const {artwork}=require('../src/cb_motion.cjs');
+  for (const columns of [70,88]) {
+    const rgb=render(f.views[0],columns,28,true);
+    const head=rgb.split('\r\n').slice(1,8);
+    const mono=render(f.views[0],columns,28,false).split('\r\n').slice(1,8);
+    const expected=artwork(1,true,columns===70);
     assert.doesNotMatch(mono.join(''),/\x1b/);
-    assert.match(mono[Math.floor(height/2)],/[█▀▄]  +[█▀▄]/);
+    head.forEach((line,i)=>assert.ok(line.includes(expected[i])));
     for (const line of [...head,...mono]) {
       const plain=line.replace(/\x1b\[[0-9;]*m/g,'').replace(/[\u4e00-\u9fff]/g,'xx');
-      assert.equal(plain.length,87);
+      assert.equal(plain.length,columns-1);
     }
   }
+  assert.notEqual(render(f.views[0],88,28,true,0.3),render(f.views[0],88,28,true,1));
+});
+
+test('inline left wraps, Enter saves, unchanged Enter never opens a list',async()=>{
+  const f=fixture(['down','return','left','return','right','escape','escape']);
+  await f.run(['settings']);
+  assert.deepEqual(f.writes,[['theme','dark']]);
+  assert.match(f.views[3].items[1].cells[1],/← 深色 →/);
+  assert.ok(f.views.every(v=>v.tabs));
 });
 
 test('letters, space and horizontal arrows are inert, Esc exits from accounts',async()=>{

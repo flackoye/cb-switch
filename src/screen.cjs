@@ -27,65 +27,16 @@ const palette = {
   muted:'143;155;175', line:'64;132;129', ink:'19;38;43'
 };
 
-// Sampled from icons/buddy-ribbon-v1-256.png. Two vertical pixels per cell.
-// Transparent halves inherit the terminal background, including on light themes.
-const ribbonColors = {
-  a:'51;196;239', b:'39;176;245', c:'27;151;245', d:'13;130;249',
-  e:'0;106;251', f:'10;54;210', g:'35;64;245', h:'53;71;248',
-  i:'70;79;250', j:'85;83;251', k:'103;90;252', l:'114;98;255'
-};
-function ribbon(pixels, color) {
-  const lines=[];
-  for (let y=0;y<pixels.length;y+=2) {
-    let line='';
-    for (let x=0;x<pixels[y].length;x++) {
-      const top=ribbonColors[pixels[y][x]], bottom=ribbonColors[pixels[y+1][x]];
-      if (!top && !bottom) { line+=' '; continue; }
-      if (!color) { line+=top && bottom?'█':top?'▀':'▄'; continue; }
-      const bg=top && bottom ? ';48;2;'+bottom : '';
-      line+='\x1b[38;2;'+(top || bottom)+bg+'m'+(top?'▀':'▄')+'\x1b[0m';
-    }
-    lines.push(line);
-  }
-  return lines;
-}
-
-const largeRibbon=[
-  '.......aa.......',
-  '......aaabcc....',
-  '.....aabbccdde..',
-  '....aabbccddeee.',
-  '...bbcccddeeee..',
-  '..bbccdd...eek..',
-  '.bbccdd.....hhi.',
-  '.cbddd.....ggghh',
-  '..eef.....ghhhii',
-  '...fgg...hhhiij.',
-  '...ggghhhiijjj..',
-  '..gghhhiijjkk...',
-  '...hiijjjkkk....',
-  '.....jjkkll.....'
-];
-const smallRibbon=[
-  '.....aab....',
-  '....aabbcde.',
-  '...aabccdee.',
-  '..bbccdeee..',
-  '.bbccd...hk.',
-  '.ccdd...gghh',
-  '..ef...hhhii',
-  '..fggghhiij.',
-  '..ghhiijjk..',
-  '...hijjkk...'
-];
-const logos=[smallRibbon,largeRibbon].map(pixels=>({
-  width:pixels[0].length, mono:ribbon(pixels,false), rgb:ribbon(pixels,true)
+const { artwork, duration } = require('./cb_motion.cjs');
+const wide = (columns,rows) => columns>=73 && rows>=24;
+const staticArt = [false,true].map(compact=>({
+  mono:artwork(1,false,compact), rgb:artwork(1,true,compact)
 }));
 
-function render(view, columns, rows, color) {
+function render(view, columns, rows, color, progress=1) {
   const {snapshot:s, preview, tabs, tab, title, items, index, hint, notice, input} = view;
   const w = Math.min(98,Math.max(1,columns-1));
-  const full = w >= 66 && rows >= 21;
+  const full = w >= 60 && rows >= 23;
   const lines = [];
   const paint = (k,t) => color && palette[k] ? '\x1b[38;2;'+palette[k]+'m'+t+'\x1b[0m' : t;
   const line = (k,t) => lines.push(paint(k,fit(t,w,false)));
@@ -94,17 +45,27 @@ function render(view, columns, rows, color) {
   const summary = '积分  '+(s.total ?? '—')+'    '+({auto:'自动签到',read:'签到只读',off:'签到关闭'}[s.signinMode] || '签到')+'  '+(s.linked ? s.signed+'/'+s.linked : '—')+
     (s.fromCache && s.counted ? '    本地缓存' : '');
   if (full) {
-    const logo = logos[rows>=25 ? 1 : 0];
-    const art = color ? logo.rgb : logo.mono;
-    const info = [['mint',brand],null,['amber',summary],null,['muted','默认  '+(s.profiles.find(x=>x.active)?.name || '—')+'    ·    '+s.profiles.length+' 个账号']];
+    const compact = !wide(columns,rows);
+    const art = progress<1 && color && !compact ? artwork(progress,true,false)
+      : staticArt[Number(compact)][color?'rgb':'mono'];
+    const current = '默认  '+(s.profiles.find(x=>x.active)?.name || '—')+'    ·    '+s.profiles.length+' 个账号';
     border('╭','╮');
-    art.forEach((row,i)=>{
-      const [tone,text] = info[i - (art.length-info.length)/2] || [null,''];
-      lines.push(paint('line','│  ')+row+paint('line','  │  ')+
-        paint(tone,fit(text,w-logo.width-9))+paint('line','│'));
-    });
+    if (compact) {
+      const info = [null,['mint',brand],null,['amber',summary],null,['muted',current]];
+      art.forEach((row,i)=>{
+        const [tone,text]=info[i] || [];
+        lines.push(paint('line','│')+row+paint('line','│  ')+paint(tone,fit(text,w-25))+paint('line','│'));
+      });
+    } else {
+      const left = Math.floor((w-72)/2);
+      const edge = paint('line','│');
+      for (const row of art) lines.push(edge+' '.repeat(left)+row+' '.repeat(w-72-left)+edge);
+    }
     border('╰','╯');
-    lines.push('');
+    if (!compact) {
+      line('mint','  '+brand+'    '+current);
+      line('amber','  '+summary);
+    }
   } else if (rows >= 12) {
     line('mint',brand);
     line('amber',summary);
@@ -129,19 +90,20 @@ function render(view, columns, rows, color) {
   }
   if (view.head && rows >= 14) lines.push('    '+cells(view.head,view.head.map(()=> 'muted')));
   const detail = items[index] || {};
-  const room = Math.max(1,rows-lines.length-(rows>=15 ? 7 : 4));
+  const boxed = rows>=15 && (!full || rows>=28);
+  const room = Math.max(1,rows-lines.length-(boxed ? 6 : 3));
   const start = Math.max(0,Math.min(index-Math.floor(room/2),items.length-room));
   items.slice(start,start+room).forEach((item,i)=>{
     const selected = i+start===index;
     lines.push((selected ? paint('mint','  ❯ ') : '    ')+cells(item.cells,item.tones,selected));
   });
   if (input !== undefined) line('mint','  ❯ '+input+'▏');
-  if (rows>=15) {
+  if (boxed) {
     lines.push('');
     border('╭','╮');
   }
   const info = notice || detail.detail || (input !== undefined ? view.help : '');
-  if (rows>=15 && w>6) {
+  if (boxed && w>6) {
     lines.push(paint('line','│ ')+paint(notice ? 'amber' : 'muted',fit(info,w-4))+paint('line',' │'));
     border('╰','╯');
     lines.push('');
@@ -153,13 +115,19 @@ function render(view, columns, rows, color) {
 // Own the alternate buffer only while CB Switch is reading keys.
 function screen(input, output) {
   const queue=[];
-  let current, pending, active = false;
+  let current, pending, active=false, started=false, timer, progress=1;
+  function finishMotion() {
+    clearInterval(timer);
+    timer=undefined;
+    progress=1;
+  }
   const draw = () => {
     if (current && active) output.write('\x1b[H'+render(current,output.columns || 80,output.rows || 24,
-      process.env.NO_COLOR === undefined).replaceAll('\r\n','\x1b[K\r\n')+'\x1b[J');
+      process.env.NO_COLOR === undefined,progress).replaceAll('\r\n','\x1b[K\r\n')+'\x1b[J');
   };
   function key(text,k) {
     if (!k) return;
+    if (timer) finishMotion();
     if (pending) {
       const done = pending;
       pending = null;
@@ -176,6 +144,7 @@ function screen(input, output) {
   }
   function close() {
     if (!active) return;
+    finishMotion();
     active = false;
     queue.length=0;
     input.off('keypress',key);
@@ -187,7 +156,21 @@ function screen(input, output) {
   readline.emitKeypressEvents(input);
   return {
     open,close,
-    show(view) { current=view; draw(); },
+    show(view) {
+      current=view;
+      if (!started && output.isTTY && wide(output.columns,output.rows) &&
+          process.env.NO_COLOR===undefined && !['off','static'].includes(process.env.CB_MOTION)) {
+        const start=performance.now();
+        progress=0;
+        timer=setInterval(()=>{
+          progress=(performance.now()-start)/duration;
+          if (progress>=1 || !wide(output.columns,output.rows)) finishMotion();
+          draw();
+        },40);
+      }
+      started=true;
+      draw();
+    },
     read() { return queue.shift() || new Promise(resolve=>{ pending=resolve; }); }
   };
 }

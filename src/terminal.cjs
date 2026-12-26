@@ -46,17 +46,37 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     const n=view.items.length;
     if (!n) throw Error('暂无可选项');
     index=Math.min(index,n-1);
+    let selected=view.items[index].saved;
     while (true) {
-      const k=await read({hint:'Esc 返回    ↑↓ 选择    Enter 确认',...view,index,notice});
+      const row=view.items[index];
+      const adjustable=!!row.options;
+      let items=view.items;
+      if (adjustable) {
+        const changed=selected!==row.saved;
+        const value=row.options[selected].label;
+        const detail=changed ? '当前为 '+row.options[row.saved].label+' · Enter 保存，移开或 Esc 取消' : row.detail;
+        items=view.items.slice();
+        items[index]={...row,cells:[row.cells[0],'← '+value+' →'+(changed?'  *':'')],
+          tones:[null,changed?'amber':'mint'],detail};
+      }
+      const hint=adjustable ? 'Esc 返回    ↑↓ 选择    ←→ 调整    Enter 保存' : view.hint;
+      const k=await read({...view,items,hint:hint || 'Esc 返回    ↑↓ 选择    Enter 确认',index,notice});
+      if (adjustable && (k.name==='left' || k.name==='right')) {
+        selected=(selected+(k.name==='left'?-1:1)+row.options.length)%row.options.length;
+        notice='';
+        continue;
+      }
       const key=k.name;
       if (key==='escape') return null;
       if (key==='up' || key==='down') {
         index=(index+(key==='up'?-1:1)+n)%n;
+        selected=view.items[index].saved;
         notice='';
       } else if (view.tabs && key==='tab') return {index,key,shift:k.shift};
       else if (!view.readOnly && (key==='return' || key==='enter')) {
         notice='';
-        return {index,key:'return'};
+        if (adjustable && selected===row.saved) continue;
+        return {index,key:'return',selected};
       }
     }
   }
@@ -86,15 +106,12 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     });
     items.push(item('健康检查','查看默认账号、签到和余额的状态，按需展开技术详情'),
       item('项目绑定','高级选项 · 从指定文件夹启动时自动使用对应账号，不改变默认账号'));
-    const a=await home(items,{head:['偏好设置','当前值'],widths:w=>[Math.min(26,Math.floor(w*.48))]});
+    const a=await home(items,{head:['偏好设置','选项'],widths:w=>[Math.min(26,Math.floor(w*.48))]});
     if (!a) return;
     if (a.index===settings.length) return diagnostics();
     if (a.index===settings.length+1) return projects();
     const [key,label,,,help]=settings[a.index];
-    const {options,saved}=items[a.index];
-    const selected=await pick(label,options.map((o,i)=>item(o.label+(i===saved?'   ✓':''),help,i===saved?'green':null)),saved);
-    if (selected===undefined || selected===saved) return;
-    let value=options[selected].value;
+    let value=items[a.index].options[a.selected].value;
     if (value===undefined) {
       const v=await text(label,help);
       if (!v) return;

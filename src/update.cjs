@@ -4,7 +4,7 @@ const path=require('node:path');
 const crypto=require('node:crypto');
 const cp=require('node:child_process');
 const {atomicWriteJson}=require('./files.cjs');
-const version='1.3.3';
+const version='1.3.4';
 const root=path.dirname(__dirname);
 const stateFile=path.join(root,'update-state.json');
 const repo='flackoye/cb-switch';
@@ -24,20 +24,49 @@ function state(){
 function save(changes){atomicWriteJson(stateFile,{...state(),...changes});}
 function release(data){
   const tag=data.tag_name;
-  if(data.draft || data.prerelease || typeof tag!=='string' || !valid.test(tag)) throw Error('版本信息无效');
+  if(data.draft || data.prerelease || typeof tag!=='string' || !valid.test(tag)) throw Error('没有可识别的正式版本，请稍后重试');
   if(!newer(tag)) return null;
   const name='CB-Switch-Setup-'+tag+'.exe';
   const url='https://github.com/'+repo+'/releases/download/'+tag+'/'+name;
-  const a=data.assets.find(x=>x.name===name && x.browser_download_url===url && x.state==='uploaded');
+  const a=Array.isArray(data.assets) && data.assets.find(x=>x.name===name && x.browser_download_url===url && x.state==='uploaded');
   if(!a || !/^sha256:[a-f0-9]{64}$/.test(a.digest) || !Number.isSafeInteger(a.size) || a.size<1 || a.size>64*1024*1024)
-    throw Error('缺少可校验的安装包');
+    throw Error('新版安装包尚未就绪或无法校验，请稍后重试');
   return {tag,url,size:a.size,digest:a.digest};
 }
+function retryMessage(until){
+  const time=new Date(Math.ceil(until/60000)*60000);
+  const day=time.toDateString()===new Date().toDateString()?'':(time.getMonth()+1)+'月'+time.getDate()+'日 ';
+  return 'GitHub 暂时限制了更新检查，请于 '+day+time.toTimeString().slice(0,5)+' 后重试';
+}
 async function latest(){
-  const res=await fetch('https://api.github.com/repos/'+repo+'/releases/latest',
-    {redirect:'error',signal:AbortSignal.timeout(12000)});
-  if(!res.ok) throw Error('GitHub HTTP '+res.status);
-  return release(await res.json());
+  let res;
+  try {
+    res=await fetch('https://api.github.com/repos/'+repo+'/releases/latest',
+      {redirect:'error',signal:AbortSignal.timeout(12000)});
+  } catch(e) {
+    throw Error(e.name==='TimeoutError'?'检查更新超时，请稍后重试':'无法连接 GitHub，请检查网络或代理后重试');
+  }
+  if(!res.ok){
+    const header=name=>res.headers.get(name);
+    if(res.status===429 || (res.status===403 && (header('x-ratelimit-remaining')==='0' || header('retry-after')))){
+      const seconds=header('retry-after');
+      const now=Date.now();
+      const until=seconds ? (/^\d+$/.test(seconds)?now+Number(seconds)*1000:Date.parse(seconds))
+        : Number(header('x-ratelimit-reset'))*1000;
+      if(until>now && Number.isFinite(new Date(until).getTime())){
+        save({retryAt:until});
+        throw Error(retryMessage(until));
+      }
+      throw Error('GitHub 暂时限制了更新检查，请稍后重试');
+    }
+    if(res.status===403) throw Error('GitHub 拒绝访问更新信息，请检查网络或代理后重试');
+    if(res.status===404) throw Error('未找到正式版，请稍后查看 GitHub 发布页');
+    throw Error('暂时无法获取版本信息，请稍后重试（'+res.status+'）');
+  }
+  let data;
+  try {data=await res.json();}
+  catch {throw Error('未能读取 GitHub 返回的版本信息，请稍后重试');}
+  return release(data);
 }
 async function check(manual=false){
   const s=state();
@@ -45,9 +74,9 @@ async function check(manual=false){
   const elapsed=Date.now()-s.checked;
   let tag=s.available;
   if(manual || !(elapsed>=0 && elapsed<86400000)){
-    save({checked:Date.now()});
+    if(s.retryAt>Date.now()) throw Error(retryMessage(s.retryAt));
     tag=(await latest())?.tag || '';
-    save({available:tag,manual});
+    save({checked:Date.now(),available:tag,manual,retryAt:0});
   }
   return newer(tag) && (manual || tag!==s.ignore) ? tag : '';
 }

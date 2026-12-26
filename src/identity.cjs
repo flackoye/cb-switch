@@ -53,6 +53,13 @@ function detectUidConflicts(profiles, authMap) {
       conflicts.set(p.id, list.filter(x => x.id !== p.id).map(x => x.name));
     }
   }
+  // A logged-out profile can still own the identity being used elsewhere.
+  for (const p of profiles) {
+    const uid=authMap[p.id]?.uid;
+    if (!uid) continue;
+    const owners=profiles.filter(x=>x.id!==p.id && x.boundUid===uid);
+    if (owners.length) conflicts.set(p.id,[...new Set([...(conflicts.get(p.id)||[]),...owners.map(x=>x.name)])]);
+  }
   return conflicts;
 }
 

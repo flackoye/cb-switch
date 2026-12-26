@@ -248,7 +248,7 @@ function createApp(opts = {}) {
     }
   }
 
-  function run(db, args, repair = false) {
+  function run(db, args, repair = false, standalone = true) {
     check(db.active);
     requireConfig();
     if (!entry || !path.isAbsolute(entry) || !fs.existsSync(entry)) {
@@ -279,7 +279,33 @@ function createApp(opts = {}) {
       }
     }
 
-    if (!quick) syncProjectLinks(db);
+    if (!quick) {
+      syncProjectLinks(db);
+      const p=db.profiles.find(x=>x.id===db.active);
+      if (standalone && p && !p.boundUid) {
+        const initial=readProfileAuth(p.id);
+        const startedEmpty=!initial.exists && !initial.logoutMarker;
+        // Also cover direct codebuddy / ACP launches with no parent terminal.
+        if(startedEmpty || p.firstLoginPending===true){
+          function observe(){
+            try {
+              const auth=readProfileAuth(p.id);
+              if (!store.canBind(auth)) return;
+              const fresh=load();
+              const current=fresh.profiles.find(x=>x.id===p.id);
+              if(current && !current.hidden && !current.boundUid)
+                store.captureFirst(current,auth,collectAuthState(fresh.profiles).conflicts.get(p.id),startedEmpty);
+              clearInterval(timer);
+              process.off('exit',observe);
+            } catch(e){ log('WARN','首次登录身份未保存：'+e.message); }
+          }
+          const timer=setInterval(observe,2500);
+          timer.unref();
+          process.once('exit',observe);
+          if(initial.ok) observe();
+        }
+      }
+    }
     const env = process.env;
     const dir = home(db.active);
     const cwdResolved = path.resolve(process.cwd()).toLowerCase();
@@ -345,6 +371,7 @@ function createApp(opts = {}) {
           return;
         }
         const reg = loadAutoRegistry();
+        store.captureFirst(prof,st,null,!startAuth.exists && !startAuth.logoutMarker);
         const res = ensureAutoSignin(prof, st, null, reg, { allowBind: true });
         if (res.blockedReason === 'uid_mismatch') {
           sawUidMismatch = { uid: st.uid, nickname: st.nickname, expectedUid: prof.boundUid };
@@ -372,15 +399,11 @@ function createApp(opts = {}) {
         const st = authMap[id];
         const conflictWith = conflicts.get(id) || null;
         const reg = loadAutoRegistry();
+        store.captureFirst(prof,st,conflictWith,!startAuth.exists && !startAuth.logoutMarker);
         const res = ensureAutoSignin(prof, st, conflictWith, reg, { allowBind: true });
         post.profile = prof;
         post.auth = st;
         post.ensure = res;
-        // 首次登录且无冲突无错时自动锁定 boundUid，防止以后误登覆盖
-        if (st && st.ok && !st.expired && !st.logoutMarker && !conflictWith && !prof.boundUid) {
-          bindIdentity(id, st.uid, prof.boundUid);
-          log('INFO', `Locked boundUid for profile=${prof.name} -> ${uidHint(st.uid)}`);
-        }
       }
     } catch (e) {
       log('ERROR', `Post-exit sync failed: ${e.message}`);
@@ -399,10 +422,18 @@ function createApp(opts = {}) {
 
   function menuData(forceBalance, localOnly=false) {
     requireConfig();
-    const db = load();
+    let db = load();
+    let {authMap,conflicts}=collectAuthState(db.profiles);
+    if (!localOnly) {
+      // Recover a first login if the CLI was closed before its exit handler ran.
+      const before=db;
+      for(const p of before.profiles) {
+        db=store.captureFirst(p,authMap[p.id],conflicts.get(p.id)) || db;
+      }
+      if(db!==before) ({authMap,conflicts}=collectAuthState(db.profiles));
+    }
     const visible = db.profiles.filter(p => !p.hidden);
     const current = visible.find(p => p.id === db.active);
-    const { authMap, conflicts } = collectAuthState(db.profiles);
     const reg = loadAutoRegistry();
     const states = {};
     for (const p of visible) {
@@ -413,7 +444,8 @@ function createApp(opts = {}) {
 
     const snapshot = summarize(db, authMap, conflicts, states, balRes, signinByAcct, mode, fileCfg);
     const linkedNames = Object.values(states).filter(st => st.linked).map(st => st.name);
-    return { db, visible, current, authMap, reg, states, balRes, signinByAcct, snapshot, linkedNames };
+    const unbound=visible.filter(p=>!p.boundUid && store.canBind(authMap[p.id],conflicts.get(p.id)));
+    return { db, visible, current, authMap, reg, states, balRes, signinByAcct, snapshot, linkedNames, unbound };
   }
 
   function diagnostics({current, authMap, states}, c, emit, localOnly=false) {
@@ -777,7 +809,7 @@ if (require.main === module) {
       if (cmd === 'selected' && db.active !== process.argv[3]) {
         throw Error('默认账号已变化，请重新选择');
       }
-      app.run(db, process.argv.slice(['selected','repair'].includes(cmd) ? 4 : 3), cmd === 'repair');
+      app.run(db, process.argv.slice(['selected','repair'].includes(cmd) ? 4 : 3), cmd === 'repair', cmd==='run');
     } catch (e) {
       app.log('ERROR', `run fatal: ${e && e.stack ? e.stack : e}`);
       console.error(e.message || String(e));

@@ -22,13 +22,13 @@
 ## 一键安装
 
 ### 方式一：单文件安装向导（推荐，双击全自动）
-前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.3.3.exe`**，双击按向导勾选即可自动完成：
+前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.3.4.exe`**，双击按向导勾选即可自动完成：
 - 安装预编译 `cb_tray.exe` 与 CLI 脚本到 `%LOCALAPPDATA%\CBSwitch`（无需管理员权限）
 - 初始化 `profiles.json`、配置用户 `PATH`、创建桌面/开始菜单快捷方式、开启托盘自启
 - **新装默认勾选自动签到**，可在安装时取消。安装包内含 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 固定版本 `850f247`，验证 SHA-256，保留 MIT 许可证并配置定时签到与掉线告警
 
 ### 方式二：绿色版 `.zip` / 源码安装
-- 绿色版：下载 `cb-switch-v1.3.3-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
+- 绿色版：下载 `cb-switch-v1.3.4-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
 - 源码版：
 ```powershell
 git clone https://github.com/flackoye/cb-switch.git
@@ -61,6 +61,7 @@ v1.3.2 起，托盘默认每 24 小时检查 GitHub 最新正式版。「设置 
 点击托盘里的「终端」或运行 `cbpick`。用 ↑↓ 选择，Enter 确认，Tab 换区。Esc 返回，在账号页按 Esc 退出。普通字母仅在输入框内生效。
 
 - **账号**　✓ 标记默认账号。选中其他账号按 Enter 即可切换，已有会话保持原账号。
+- **账号身份保护**　新账号首次登录成功后在本机记住账号标识。旧账号若缺少记录，请在账号页选择「确认账号身份」，逐一核对后确认。取消不会修改账号。改名、切号和刷新不会覆盖已有绑定。若主动更换身份，请通过「登录修复」核对后确认变更。
 - **账号页下方**　可刷新余额、打开账号管理或用默认账号启动 CodeBuddy。改名、排序、登录修复、添加、隐藏和恢复都在账号管理中。
 - **设置**　用 ↑↓ 选中自动签到、主题、刷新间隔、低余额提醒或本地通知，←→ 直接切换选项，Enter 保存。移开、Tab 或 Esc 会放弃尚未保存的更改。
 - **设置 → 健康检查**　按账号检查本地身份、撞号、登出与过期标记，以及已有签到和余额记录中的认证拒绝。↑↓ 浏览，Enter 查看该账号详情，不切换默认账号。检查本身不会发起在线验证或同步凭据。文件更新时间不能证明发生过重连，也无法确定写入来源。

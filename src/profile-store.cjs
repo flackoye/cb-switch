@@ -41,6 +41,7 @@ function createProfileStore({ root, profilesFile, log }) {
         exists: true,
         mtimeMs: st.mtimeMs,
         uid: String(acc.uid),
+        hasAccessToken:typeof a.accessToken==='string' && !!a.accessToken.trim(),
         nickname: String(acc.nickname || uidHint(acc.uid)),
         domain: String(a.domain || ''),
         lastRefresh: Number(a.lastRefreshTime) || 0,
@@ -128,15 +129,32 @@ function createProfileStore({ root, profilesFile, log }) {
     });
   }
 
-  function bindIdentity(id, expected, previous) {
+  function canBind(auth, conflict) {
+    return !!(auth?.ok && auth.hasAccessToken && auth.uid && !auth.expired && !auth.refreshExpired && !auth.logoutMarker && !conflict?.length);
+  }
+
+  function bindIdentity(id, expected, previous, revision) {
     return mutate(db => {
       const p = db.profiles.find(x => x.id === id && !x.hidden);
       const { authMap, conflicts } = collectAuthState(db.profiles);
       const auth = authMap[id];
-      if (!p || p.boundUid !== previous || !auth.ok || auth.uid !== expected ||
-          auth.expired || auth.logoutMarker || conflicts.has(id)) throw Error('账号身份已变化，请重新确认');
+      if (!p || !canBind(auth,conflicts.get(id)) || auth.uid!==expected ||
+          (revision!==undefined && (db.revision||0)!==revision)) throw Error('账号或登录状态已变化，请重新确认');
+      if (p.boundUid===expected) return;
+      if (p.boundUid!==previous) throw Error('原绑定已变化，请重新确认');
+      check(id);
       p.boundUid = expected;
+      delete p.firstLoginPending;
     });
+  }
+
+  function captureFirst(p,auth,conflict,startedEmpty=false) {
+    if (!p || p.hidden || p.boundUid || !(p.firstLoginPending===true || startedEmpty) ||
+        !canBind(auth,conflict)) return false;
+    const db=bindIdentity(p.id,auth.uid,p.boundUid);
+    p.boundUid=auth.uid;
+    delete p.firstLoginPending;
+    return db;
   }
 
   function edit(id, revision, change) {
@@ -199,7 +217,7 @@ function createProfileStore({ root, profilesFile, log }) {
       const id = 'id-' + crypto.randomUUID().replaceAll('-', '');
       fs.mkdirSync(home(id));
       fs.mkdirSync(path.join(home(id), '.codebuddy'));
-      db.profiles.push({ id, name: v.name });
+      db.profiles.push({ id, name: v.name, firstLoginPending:true });
       if(activate) db.active = id;
     });
   }
@@ -211,7 +229,7 @@ function createProfileStore({ root, profilesFile, log }) {
     return { authMap, conflicts };
   }
 
-  return { home, profileAuthPath, readProfileAuth, collectAuthState, load, check, select, add, setHidden, bindIdentity, rename, move, mapProject };
+  return { home, profileAuthPath, readProfileAuth, collectAuthState, load, check, select, add, setHidden, bindIdentity, canBind, captureFirst, rename, move, mapProject };
 }
 
 module.exports = { createProfileStore };

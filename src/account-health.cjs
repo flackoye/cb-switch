@@ -59,14 +59,17 @@ function accountCheck(data,p,previous) {
   } else if (signin?.needsAttention || balance?.status==='network' || balance?.status==='forbidden') {
     notes.push('有查询异常，不能据此判断登录被覆盖');
   }
-  if (auth.ok && !p.boundUid) notes.push('未绑定身份，无法核对历史账号');
+  const noHistory=auth.ok && !p.boundUid;
+  if (noHistory) evidence.push('未保存原账号标识，无法判断这个位置以前登录的是谁。');
   if (auth.mtimeMs) evidence.push('凭据文件更新  '+date(auth.mtimeMs));
   if (auth.lastRefresh) evidence.push('上次刷新  '+date(auth.lastRefresh));
   if (auth.refreshExpiresAt) evidence.push('刷新凭据到期  '+date(auth.refreshExpiresAt));
   const labels=problems.map(x=>x.label);
   return {profile:p, attention:!!problems.length,
-    summary:labels.join(' · ') || notes[0] || '未见明显异常',
-    tip:problems[0]?.tip || notes[0] || '仅检查本地记录，无法确认其他客户端的连接状态。',
+    summary:labels.join(' · ') || notes[0] || (noHistory?'已登录 · 暂无历史对照':'与原账号一致'),
+    tip:problems[0]?.tip || notes[0] || (noHistory
+      ? '无需重新登录。在账号页选择「确认账号身份」，以后就能核对是否换过号。'
+      : '当前账号与本地记录一致。其他客户端的连接状态需另行确认。'),
     details:[...problems.map(x=>x.label+' · '+x.tip),...notes,...evidence]};
 }
 module.exports={accountCheck};

@@ -246,6 +246,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     });
     items.push(item('刷新余额','重新读取所有账号的余额'),item('账号管理','添加、改名、排序、登录修复、隐藏或恢复'),
       item('启动 CodeBuddy','使用默认账号 '+data.current.name));
+    if (data.unbound?.length) items.push(item('确认账号身份','首次设置一次，方便以后发现登错账号或登录被覆盖。不会切号。'));
     const a=await home(items,{head:['账号  ✓ 默认','余额 / 状态','今日签到'],
       widths:w=>[Math.min(27,Math.floor(w*.32)),Math.min(23,Math.floor(w*.31))]});
     if (!a) return;
@@ -255,6 +256,20 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       guard();
       if (action===1) return manage();
       if (action===2) return launch(data.current,false);
+      if (action===3) {
+        const choices=data.unbound.map(p=>{
+          const auth=data.authMap[p.id];
+          return item(p.name+'  ·  '+auth.nickname,'核对当前登录账号，确认后将其作为今后的对照。');
+        });
+        const i=choices.length===1?0:await pick('选一个账号核对身份',choices);
+        if(i===undefined) return;
+        const profile=data.unbound[i],auth=data.authMap[profile.id];
+        if(!await confirm('记住 '+profile.name+' 的当前身份？',auth.nickname+' · '+app.uidHint(auth.uid)+' · 只保存在本机，不会重新登录。')) return;
+        guard();
+        app.store.bindIdentity(profile.id,auth.uid,profile.boundUid,db.revision||0);
+        notice='✓ 已记住 '+profile.name+' 的身份，以后登录不符时会提醒你';
+        return;
+      }
       ui.show({...base,title:'刷新余额',items:[],notice:'正在读取余额…',hint:''});
       forced=true;
       return;
@@ -330,7 +345,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     base={snapshot:data.snapshot,preview:app.preview};
     const checks=data.visible.map(p=>accountCheck(data,p,previous[p.id]));
     const count=checks.filter(check=>check.attention).length;
-    const summary=count ? count+' 个账号需检查' : '未见明确冲突';
+    const summary=count ? count+' 个账号需检查' : '本地未发现冲突';
     const items=checks.map(({profile,summary,tip,attention})=>({
       cells:[profile.name+(profile.id===data.db.active?'  ✓':''),summary],
       tones:[null,attention?'amber':'muted'],detail:tip

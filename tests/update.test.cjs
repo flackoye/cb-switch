@@ -100,3 +100,18 @@ for(const fail of [false,true]) test('update handoff with simulated installer: '
   assert.equal(fs.readFileSync(path.join(bin,'config.json'),'utf8'),'keep');
   assert.match(JSON.parse(fs.readFileSync(path.join(root,'update-state.json'))).result,fail?/恢复/:/成功/);
 });
+
+test('rate limit gives local retry time, avoids repeated requests and distinguishes access denial',async t=>{
+  const {bin}=fixture(t),local=require(path.join(bin,'update.cjs'));
+  const original=global.fetch;
+  t.after(()=>global.fetch=original);
+  let calls=0;
+  global.fetch=async()=>{calls++;return new Response('',{status:403,headers:{'x-ratelimit-remaining':'0','x-ratelimit-reset':String(Math.floor(Date.now()/1000)+180)}});};
+  await assert.rejects(local.check(true),/限制.*\d\d:\d\d 后重试/);
+  await assert.rejects(local.check(true),/限制/);
+  assert.equal(calls,1);
+  assert.equal(local.state().checked,undefined);
+  local.save({retryAt:0});
+  global.fetch=async()=>new Response('',{status:403});
+  await assert.rejects(local.check(true),/拒绝访问/);
+});

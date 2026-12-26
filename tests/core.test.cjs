@@ -30,7 +30,7 @@ function fixture(t, config={}) {
     {cwd:base,env,encoding:'utf8',input,timeout:10000});
   fs.mkdirSync(path.join(root,'a','.codebuddy'),{recursive:true});
   write(app.profilesFile,{active:'a',profiles:[{id:'a',name:'a'}]});
-  const login = (id,uid) => write(app.profileAuthPath(id),{account:{uid},auth:{}});
+  const login = (id,uid) => write(app.profileAuthPath(id),{account:{uid},auth:{accessToken:'test-only'}});
   return {base,root,bin,app,write,run,login,env};
 }
 
@@ -304,4 +304,74 @@ test('manual off-mode refresh uses only visible matching profiles and persists b
   assert.equal(result.total,42);
   assert.deepEqual(JSON.parse(fs.readFileSync(app.balanceCacheFile)).accounts.map(x=>x.uid),['u']);
   assert.equal(JSON.parse(run(['status-json','--cached']).stdout).total,42);
+});
+
+test('missing history is informational and never masks a conflict',()=>{
+  const {accountCheck}=require('../src/account-health.cjs');
+  const p={id:'a'},row={id:'a'};
+  const data={db:{profiles:[p]},authMap:{a:{ok:true,uid:'1'}},snapshot:{profiles:[row]},reg:{accounts:[]},balRes:{accounts:[]},signinByAcct:{}};
+  const result=accountCheck(data,p);
+  assert.equal(result.attention,false);
+  assert.match(result.summary,/已登录/);
+  assert.match(result.tip,/无需重新登录/);
+  row.conflictWith=['b'];
+  assert.match(accountCheck(data,p).summary,/撞号/);
+});
+
+test('first login through direct ACP is captured at exit, never overwritten on refresh',t=>{
+  const {app,run,env}=fixture(t);
+  const id=app.add('fresh').active;
+  const file=app.profileAuthPath(id);
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(env.CB_CODEBUDDY_ENTRY,"require('fs').writeFileSync("+JSON.stringify(file)+",JSON.stringify({account:{uid:'user1'},auth:{accessToken:'fake'}}))");
+  const out=run(['run','--acp']);
+  assert.equal(out.stdout,'');
+  assert.equal(out.status,0,out.stderr);
+  const profile=()=>app.load().profiles.find(p=>p.id===id);
+  assert.equal(profile().boundUid,'user1');
+  assert.equal(profile().firstLoginPending,undefined);
+  fs.writeFileSync(file,JSON.stringify({account:{uid:'other'},auth:{accessToken:'fake'}}));
+  assert.equal(app.terminalContext().menuData(false).snapshot.profiles.find(p=>p.id===id).blockedReason,'uid_mismatch');
+  assert.equal(profile().boundUid,'user1');
+});
+test('legacy identities require explicit, current confirmation; cancelled login cannot bind',async t=>{
+  const {app,login,run}=fixture(t);
+  login('a','legacy');
+  const ctx=app.terminalContext();
+  assert.equal(run(['run','--acp']).status,0);
+  await ctx.launchAndSync('a',true);
+  const view=ctx.menuData(false);
+  assert.equal(view.unbound.length,1);
+  assert.equal(app.load().profiles[0].boundUid,undefined);
+  login('a','different');
+  assert.throws(()=>app.bindIdentity('a','legacy',undefined,0));
+  app.bindIdentity('a','different',undefined,0);
+  assert.equal(ctx.menuData(false).unbound.length,0);
+});
+test('interrupted login recovery respects read-only checks, expiry, logout and hidden owners',t=>{
+  const {app,login,write}=fixture(t);
+  login('a','owner');
+  app.bindIdentity('a','owner',undefined);
+  const id=app.add('second').active;
+  app.setHidden('a',true);
+  fs.unlinkSync(app.profileAuthPath('a'));
+  const ctx=app.terminalContext(),file=app.profileAuthPath(id);
+  const check=()=>app.load().profiles.find(p=>p.id===id).boundUid;
+  login(id,'owner');
+  assert.equal(ctx.menuData(false).snapshot.profiles[0].blockedReason,'duplicate_uid');
+  assert.equal(check(),undefined);
+  for(const auth of [{},{accessToken:'t',expiresAt:1},{accessToken:'t',refreshExpiresAt:1}]){
+    write(file,{account:{uid:'second'},auth});
+    ctx.menuData(false);
+    assert.equal(check(),undefined);
+  }
+  login(id,'second');
+  fs.writeFileSync(file+'.logged-out','');
+  ctx.menuData(false);
+  assert.equal(check(),undefined);
+  fs.unlinkSync(file+'.logged-out');
+  ctx.menuData(false,true);
+  assert.equal(check(),undefined);
+  ctx.menuData(false);
+  assert.equal(check(),'second');
 });

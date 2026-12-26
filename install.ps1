@@ -74,7 +74,7 @@ if (-not (Test-Path -LiteralPath $profilesPath)) {
 {
   "active": "default",
   "profiles": [
-    { "id": "default", "name": "default" }
+    { "id": "default", "name": "default", "firstLoginPending": true }
   ]
 }
 '@

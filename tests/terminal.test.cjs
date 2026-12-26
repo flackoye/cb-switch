@@ -176,3 +176,15 @@ test('add goes straight to login, only successful login switches and requests ba
     assert.equal(db.active,ok?'n':'a');
   }
 });
+
+test('legacy confirmation defaults to cancel, only explicit confirmation binds',async()=>{
+  for(const accept of [false,true]){
+    const f=fixture(['up','return',...(accept?['down']:[]),'return','escape']);
+    const data=f.app.menuData();
+    f.app.menuData=()=>({...data,unbound:[data.visible[0]]});
+    f.app.uidHint=()=> 'masked';
+    f.app.store.bindIdentity=(...args)=>f.writes.push(args);
+    await f.run();
+    assert.deepEqual(f.writes,accept?[['a','1',undefined,7]]:[]);
+  }
+});

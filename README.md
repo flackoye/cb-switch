@@ -22,13 +22,13 @@
 ## 一键安装
 
 ### 方式一：单文件安装向导（推荐，双击全自动）
-前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.3.1.exe`**，双击按向导勾选即可自动完成：
+前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.3.2.exe`**，双击按向导勾选即可自动完成：
 - 安装预编译 `cb_tray.exe` 与 CLI 脚本到 `%LOCALAPPDATA%\CBSwitch`（无需管理员权限）
 - 初始化 `profiles.json`、配置用户 `PATH`、创建桌面/开始菜单快捷方式、开启托盘自启
 - **新装默认勾选自动签到**，可在安装时取消。安装器从 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 官方 GitHub 下载固定版本 `850f247`，验证 SHA-256，保留 MIT 许可证并配置定时签到与掉线告警
 
 ### 方式二：绿色版 `.zip` / 源码安装
-- 绿色版：下载 `cb-switch-v1.3.1-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
+- 绿色版：下载 `cb-switch-v1.3.2-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
 - 源码版：
 ```powershell
 git clone https://github.com/flackoye/cb-switch.git
@@ -38,6 +38,17 @@ cd cb-switch
 
 > 依赖：Windows 10/11、官方 CodeBuddy CLI、Node.js ≥ 18（余额查询、自动签到与告警需要 Python 3.10+）；`cb_tray.exe` 基于系统自带 .NET Framework 4.x，无需额外装 SDK。
 > 卸载：通过 Windows「应用和功能」或运行 `.\uninstall.ps1`（**不会删除**你的 `profiles.json` 和账号目录）。
+
+## 首次接入 Orca
+
+1. 退出旧托盘和 Orca，安装时保留 Add bin to User PATH。换目录重装时可勾选 Replace existing CB Switch，接管已选的桌面和自启入口。旧目录中的账号不会复制或删除。
+2. 打开新版终端，在账号管理中对 default 使用「登录修复」，在官方 CLI 运行 `/login`，按提示扫码。添加其他账号后，在账号页选中目标账号按 Enter。
+3. 新开终端运行 `where.exe codebuddy`，首项应为新目录下的 `bin\codebuddy.cmd`。若有其他全局 CLI 排在前面，请先解决路径冲突。完全重启 Orca，使用默认 CodeBuddy 命令新建对话。若配置过固定路径，请改为新入口。
+4. 后续切号前先关闭旧 CodeBuddy 会话，切换后新建对话。旧进程仍使用原账号。项目绑定优先于默认账号。
+
+## 更新
+
+v1.3.2 起，托盘默认每 24 小时检查 GitHub 最新正式版。「设置 → 版本更新」可手动检查、关闭自动检查或忽略版本。安装版点击托盘底部更新提示后下载 EXE，核对 GitHub 提供的 SHA-256，备份程序和配置到安装目录的 `backup-*`，退出托盘并原地安装。失败时尝试恢复旧程序。备份含本地配置，请勿分享。校验依赖 GitHub 发布账号和 HTTPS，未提供独立代码签名。ZIP 版点击提示打开发行页手动升级。
 
 ## 核心特性
 

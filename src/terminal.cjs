@@ -105,12 +105,14 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       const saved=options.findIndex(o=>o.value===app.prefs[key]);
       return {cells:[label,options[saved].label],tones:[null,'mint'],detail,options,saved};
     });
-    items.push(item('健康检查','本地筛查身份变化、撞号、登录过期和认证被拒的记录'),
+    items.push(item('版本更新','检查 GitHub 正式版 · 设置自动检查和忽略版本'),
+      item('健康检查','本地筛查身份变化、撞号、登录过期和认证被拒的记录'),
       item('项目绑定','高级选项 · 从指定文件夹启动时自动使用对应账号，不改变默认账号'));
     const a=await home(items,{head:['偏好设置','选项'],widths:w=>[Math.min(26,Math.floor(w*.48))]});
     if (!a) return;
-    if (a.index===settings.length) return diagnostics();
-    if (a.index===settings.length+1) return projects();
+    if (a.index===settings.length) return updates();
+    if (a.index===settings.length+1) return diagnostics();
+    if (a.index===settings.length+2) return projects();
     const [key,label,,,help]=settings[a.index];
     let value=items[a.index].options[a.selected].value;
     if (value===undefined) {
@@ -138,6 +140,28 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     }
     return a;
   }
+  async function updates() {
+    if(app.preview){notice='离线体验不检查更新';return;}
+    const u=require('./update.cjs'), s=u.state();
+    const options=[item('立即检查','只查询 GitHub，不自动下载或安装'),
+      item(s.auto===false?'恢复自动检查':'关闭自动检查','托盘每 24 小时自动检查一次')];
+    if(s.ignore) options.push(item('恢复版本提醒',s.ignore));
+    const i=await pick('版本更新  ·  v'+u.version,options);
+    if(i===undefined)return;
+    if(i===1){u.save({auto:s.auto===false,manual:false}); notice=s.auto===false?'已开启自动检查':'已关闭自动检查';return;}
+    if(i===2){u.save({ignore:''});notice='已恢复提醒';return;}
+    ui.show({...base,title:'版本更新',items:[],notice:'正在检查 GitHub…',hint:''});
+    const tag=await u.check(true);
+    if(!tag){notice='当前已是最新正式版';return;}
+    const choice=await pick('发现新版本  '+tag,[
+      item('提醒我更新','请打开托盘，点击底部更新提示'),
+      item('忽略此版本','下个正式版仍会提醒')]);
+    if(choice!==undefined){
+      u.save({ignore:choice===1?tag:''});
+      notice=choice===1?'已忽略 '+tag:'请打开托盘，点击底部更新提示';
+    }
+  }
+
   async function projects() {
     const {db,visible}=data;
     const rules=db.projects || [];

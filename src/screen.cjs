@@ -41,7 +41,7 @@ function render(view, columns, rows, color, progress=1) {
   const paint = (k,t) => color && palette[k] ? '\x1b[38;2;'+palette[k]+'m'+t+'\x1b[0m' : t;
   const line = (k,t) => lines.push(paint(k,fit(t,w,false)));
   const border = (a,b) => line('line', a+'─'.repeat(Math.max(0,w-2))+b);
-  const brand = 'CB Switch  v1.3.1' + (preview ? '  ·  离线体验' : '');
+  const brand = 'CB Switch  v'+require('./update.cjs').version + (preview ? '  ·  离线体验' : '');
   const summary = '积分  '+(s.total ?? '—')+'    '+({auto:'自动签到',read:'签到只读',off:'签到关闭'}[s.signinMode] || '签到')+'  '+(s.linked ? s.signed+'/'+s.linked : '—')+
     (s.fromCache && s.counted ? '    本地缓存' : '');
   if (full) {

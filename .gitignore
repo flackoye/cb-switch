@@ -27,3 +27,5 @@ profiles.json.lock*/
 *.lock/
 workbuddy-auto-signin/
 default/
+update-state.json
+backup-*/

@@ -406,6 +406,16 @@ namespace CBSwitchTray
         private readonly StackPanel _rowsPanel;
         private readonly WpfRect _bottomDivider;
         private readonly TextBlock _footerStatus;
+        private readonly TextBlock _updateLink = new TextBlock { Visibility=Visibility.Collapsed, VerticalAlignment=VerticalAlignment.Center, FontSize=11, Cursor=Cursors.Hand };
+        private Action _onUpdate;
+        public void ShowUpdate(string tag, Action click)
+        {
+            _onUpdate=click;
+            _updateLink.Text="↑ 更新 "+tag;
+            _updateLink.Foreground=Palette.Brush(Palette.Accent);
+            _footerStatus.Visibility=tag.Length==0 ? Visibility.Visible : Visibility.Collapsed;
+            _updateLink.Visibility=tag.Length==0 ? Visibility.Collapsed : Visibility.Visible;
+        }
         private readonly Button _refreshBtn;
         private readonly Button _cliBtn;
         private readonly RotateTransform _refreshSpin;
@@ -774,6 +784,9 @@ namespace CBSwitchTray
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(0, 0, 8, 0)
             };
+            _updateLink.MouseLeftButtonUp += (s,e) => { if (_onUpdate!=null) _onUpdate(); };
+            DockPanel.SetDock(_updateLink,Dock.Left);
+            footer.Children.Add(_updateLink);
             footer.Children.Add(_footerStatus);
             rootStack.Children.Add(footer);
 
@@ -1888,6 +1901,80 @@ namespace CBSwitchTray
             return "—";
         }
 
+        private string _available = "";
+        private bool _updating, _installing;
+        private DateTime _updateStamp;
+        private DateTime UpdateStamp()
+        {
+            return File.GetLastWriteTimeUtc(IOPath.Combine(_rootDir, "update-state.json"));
+        }
+        private DispatcherTimer _updateTimer;
+
+        private async void CheckUpdate(bool install)
+        {
+            if (_updating || _exitRequested) return;
+            _updating = true;
+            _installing = install;
+            try
+            {
+                var psi = new ProcessStartInfo {
+                    FileName = _nodeExe, WorkingDirectory = _binDir,
+                    Arguments = "\""+IOPath.Combine(_binDir,"update.cjs")+"\" " +
+                        (install ? "install "+_available+" "+Process.GetCurrentProcess().Id : "check"),
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8
+                };
+                using (var p = Process.Start(psi))
+                {
+                    string line = await p.StandardOutput.ReadLineAsync();
+                    while (install && line != null && line.StartsWith("PROGRESS "))
+                    {
+                        if (!_exitRequested && _popup != null) _popup.FlashFooter("下载 " + line.Substring(9) + "%", false);
+                        line = await p.StandardOutput.ReadLineAsync();
+                    }
+                    if (_exitRequested) return;
+                    if (install)
+                    {
+                        if (line == "READY") { ExitApp(); return; }
+                        _notify.ShowBalloonTip(6000,"CB Switch","下载或校验失败，未安装。请检查网络或手动下载。",Forms.ToolTipIcon.Warning);
+                    }
+                    else if (line != null)
+                    {
+                        _updateStamp = UpdateStamp();
+                        _available = "";
+                        if (System.Text.RegularExpressions.Regex.IsMatch(line, @"^v\d+\.\d+\.\d+$")) _available = line;
+                        else if (line.Length > 0) _notify.ShowBalloonTip(5000,"CB Switch",line,Forms.ToolTipIcon.Info);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine(ex.Message);
+                if (install && !_exitRequested) _notify.ShowBalloonTip(5000,"CB Switch","无法启动更新，请检查 Node.js。",Forms.ToolTipIcon.Warning);
+            }
+            finally
+            {
+                _installing = _updating = false;
+                if (!_exitRequested && _popup != null) DisplayUpdate(_popup);
+            }
+        }
+
+        private void DisplayUpdate(TrayPopupWindow popup)
+        {
+            if (_installing) return;
+            popup.ShowUpdate(_available, () => {
+                if (_updating || _switchInFlight || _refreshInFlight) { popup.FlashFooter("请稍后重试", false); return; }
+                if (!File.Exists(IOPath.Combine(_rootDir,"unins000.exe")))
+                {
+                    Process.Start(new ProcessStartInfo("https://github.com/flackoye/cb-switch/releases/latest"){UseShellExecute=true});
+                    return;
+                }
+                popup.ShowUpdate("", null);
+                popup.FlashFooter("下载并校验中…", false);
+                CheckUpdate(true);
+            });
+        }
+
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
@@ -1932,7 +2019,9 @@ namespace CBSwitchTray
                 }
 
                 var popup = EnsurePopup();
+                DisplayUpdate(popup);
                 popup.ShowNearTray(_lastPayload);
+                if (_updateStamp != UpdateStamp()) CheckUpdate(false);
                 if (_lastPayload == null || !_lastPayload.ok || (_lastPayload.signinMode == "auto" &&
                     (_lastPayload.updatedAt <= 0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _lastPayload.updatedAt > 60000L * Math.Max(1, _lastPayload.refreshMinutes))))
                 {
@@ -1952,6 +2041,10 @@ namespace CBSwitchTray
             };
             SetupWatchers();
             ReloadCachedAsync(false);
+            _updateTimer = new DispatcherTimer { Interval=TimeSpan.FromDays(1) };
+            _updateTimer.Tick += (s,ev) => CheckUpdate(false);
+            _updateTimer.Start();
+            CheckUpdate(false);
         }
 
         private static bool UseLight(StatusPayload data)
@@ -2088,7 +2181,7 @@ namespace CBSwitchTray
 
         private void TriggerRefreshAsync()
         {
-            if (_refreshInFlight) return;
+            if (_installing || _refreshInFlight) return;
             long generation = ++_generation;
             _refreshInFlight = true;
             if (_popup != null) _popup.SetRefreshing(true);
@@ -2133,6 +2226,7 @@ namespace CBSwitchTray
         // Serialize changes and coalesce pending clicks. Only display committed state.
         private void RequestSwitchProfile(ProfileRow target)
         {
+            if (_installing) return;
             if (target == null || _lastPayload == null || _lastPayload.profiles == null) return;
             if (_lastPayload.active == target.id && _pendingSwitchTarget == null && !_switchInFlight) return;
 
@@ -2325,6 +2419,7 @@ namespace CBSwitchTray
         private void ExitApp()
         {
             _exitRequested = true;
+            if (_updateTimer!=null) _updateTimer.Stop();
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             if (_settingsWatcher != null) _settingsWatcher.Dispose();
             if (_rootWatcher != null) _rootWatcher.Dispose();

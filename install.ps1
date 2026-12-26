@@ -3,6 +3,7 @@
 param(
     [switch]$NoPath,
     [switch]$NoShortcut,
+    [switch]$ReplaceEntrypoints,
     [switch]$NoAutostart,
     [switch]$NoLaunch,
     [switch]$InstallAutoSignin,
@@ -207,7 +208,7 @@ if (-not $NoShortcut) {
         $shell = New-Object -ComObject WScript.Shell
         $sc = $shell.CreateShortcut($lnkPath)
         $target = Join-Path $binDir "cbpick.cmd"
-        if ($sc.TargetPath -and $sc.TargetPath -ine $target) { throw 'Desktop shortcut belongs to another installation.' }
+        if (!$ReplaceEntrypoints -and $sc.TargetPath -and $sc.TargetPath -ine $target) { throw 'Desktop shortcut belongs to another installation.' }
         $sc.TargetPath = $target
         $sc.WorkingDirectory = $binDir
         if (Test-Path -LiteralPath $icoPath) { $sc.IconLocation = "$icoPath,0" }
@@ -224,7 +225,7 @@ if (-not $NoAutostart -and (Test-Path -LiteralPath $trayExe)) {
     try {
         $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
         $old = (Get-ItemProperty -Path $runKey -Name 'CBSwitchTray' -ErrorAction SilentlyContinue).CBSwitchTray
-        if ($old -and $old.Trim('"') -ine $trayExe) { throw 'Autostart belongs to another installation.' }
+        if (!$ReplaceEntrypoints -and $old -and $old.Trim('"') -ine $trayExe) { throw 'Autostart belongs to another installation.' }
         Set-ItemProperty -Path $runKey -Name "CBSwitchTray" -Value "`"$trayExe`""
         Write-Host "[OK] Enabled tray autostart (toggle anytime from tray right-click menu)." -ForegroundColor Green
     } catch {

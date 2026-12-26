@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const { accountCheck } = require('./account-health.cjs');
 const { screen } = require('./screen.cjs');
 const tabs = ['账号','设置'];
 const settings = [
@@ -104,7 +105,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       const saved=options.findIndex(o=>o.value===app.prefs[key]);
       return {cells:[label,options[saved].label],tones:[null,'mint'],detail,options,saved};
     });
-    items.push(item('健康检查','查看默认账号、签到和余额的状态，按需展开技术详情'),
+    items.push(item('健康检查','本地筛查身份变化、撞号、登录过期和认证被拒的记录'),
       item('项目绑定','高级选项 · 从指定文件夹启动时自动使用对应账号，不改变默认账号'));
     const a=await home(items,{head:['偏好设置','选项'],widths:w=>[Math.min(26,Math.floor(w*.48))]});
     if (!a) return;
@@ -285,33 +286,32 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     }
   }
   async function diagnostics() {
-    const row=data.snapshot.profiles.find(p=>p.active);
-    const env=app.doctor();
-    const auto=app.prefs.signinMode==='auto';
-    const issues=[];
-    if (!env.ok) issues.push('检查 CodeBuddy 安装');
-    if (row.blockedReason || !row.loggedIn) issues.push('在账号管理中修复登录');
-    if (auto && !env.signinAvailable) issues.push('重新运行安装向导修复签到');
-    else if (row.signinError) issues.push('检查签到记录');
-    if (data.snapshot.error || row.balanceError) issues.push('刷新余额后重试');
-    const summary=issues.length ? '需要检查' : '本地检查正常';
-    const items=[
-      item('默认账号   '+row.name+' · '+(row.blockedReason ? app.health(row) : row.loggedIn?'已登录':'未登录'),
-        issues[0] || '现有会话保持原账号'),
-      item('签到       '+(auto && !env.signinAvailable?'缺少组件':app.signin(row)),
-        auto?'定时任务需由安装向导配置':'可在设置中调整自动签到模式'),
-      item('余额       '+(row.balanceOk?row.balance+(row.stale?'（缓存）':' 积分'):'暂无可用数据'),
-        row.low?'余额偏低，建议切换账号':'账号页可手动刷新余额'),
-    ];
-    for (const x of app.activities(data)) items.push(item(x.title+'  +'+x.reward,x.accounts.join(', ')));
-    items.push(item('查看技术详情 ›','检查进程、登录信息、路径与日志。自动模式还会在线验证登录状态。','mint'));
-    const a=await choose({title:'健康检查  ·  '+summary,items,
-      hint:'Esc 返回账号    ↑↓ 浏览    Enter 技术详情'});
-    if (!a) {tab=0;navigating=true;return;}
+    navigating=true;
     guard();
-    const lines=[];
-    ui.show({...base,title:'诊断',items:[],notice:'正在检查默认账号和进程…',hint:''});
-    app.diagnose(data,t=>{
+    const previous=data.authMap;
+    data=app.menuData(false,true);
+    base={snapshot:data.snapshot,preview:app.preview};
+    const checks=data.visible.map(p=>accountCheck(data,p,previous[p.id]));
+    const count=checks.filter(check=>check.attention).length;
+    const summary=count ? count+' 个账号需检查' : '未见明确冲突';
+    const items=checks.map(({profile,summary,tip,attention})=>({
+      cells:[profile.name+(profile.id===data.db.active?'  ✓':''),summary],
+      tones:[null,attention?'amber':'muted'],detail:tip
+    }));
+    const a=await choose({title:'健康检查  ·  '+summary,items,
+      head:['账号  ✓ 默认','本地记录'],widths:w=>[Math.min(25,Math.floor(w*.32))],
+      hint:'Esc 返回账号    ↑↓ 浏览    Enter 技术详情'},checks.findIndex(c=>c.profile.id===data.db.active));
+    tab=0;
+    if (!a) return;
+    guard();
+    const {profile,details}=checks[a.index];
+    const lines=details.slice();
+    lines.push('本地记录无法识别写入程序或证明客户端重连。');
+    for (const x of app.activities(data)) {
+      if (x.accounts.includes(data.states[profile.id]?.name)) lines.push(x.title+'  +'+x.reward);
+    }
+    ui.show({...base,title:'诊断',items:[],notice:'正在读取本地详情…',hint:''});
+    app.diagnose({...data,current:profile},t=>{
       if (t.startsWith('{')) {
         const report=JSON.parse(t);
         const labels={ok:'环境正常',configValid:'配置有效',node:'Node',version:'版本',entry:'官方入口',
@@ -321,10 +321,8 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
         }
       } else lines.push(...t.split('\n').filter(Boolean));
     });
-    await choose({title:'技术详情  ·  '+data.current.name,items:lines.map(t=>item(t.trim(),t)),
+    await choose({title:'技术详情  ·  '+profile.name,items:lines.map(t=>item(t.trim(),t)),
       readOnly:true,hint:'Esc 返回账号    ↑↓ 浏览'});
-    tab=0;
-    navigating=true;
   }
   ui.open();
   try {

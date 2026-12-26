@@ -388,7 +388,7 @@ function createApp(opts = {}) {
     return rule.id;
   }
 
-  function menuData(forceBalance) {
+  function menuData(forceBalance, localOnly=false) {
     requireConfig();
     const db = load();
     const visible = db.profiles.filter(p => !p.hidden);
@@ -397,9 +397,9 @@ function createApp(opts = {}) {
     const reg = loadAutoRegistry();
     const states = {};
     for (const p of visible) {
-      states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id) || null, reg, { allowBind: true });
+      states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id) || null, reg, { allowBind: !localOnly });
     }
-    const balRes = getBalances(forceBalance);
+    const balRes = getBalances(forceBalance, localOnly);
     const signinByAcct = parseSigninStatus(reg);
 
     const snapshot = summarize(db, authMap, conflicts, states, balRes, signinByAcct, mode, fileCfg);
@@ -407,15 +407,15 @@ function createApp(opts = {}) {
     return { db, visible, current, authMap, reg, states, balRes, signinByAcct, snapshot, linkedNames };
   }
 
-  function diagnostics({current, authMap, states}, c, emit) {
+  function diagnostics({current, authMap, states}, c, emit, localOnly=false) {
     emit(JSON.stringify(doctor(), null, 2));
-    emit(`\n当前默认：${current.name}  (${home(current.id)})`);
+    emit(`\n检查账号：${current.name}  (${home(current.id)})`);
     const auth = authMap[current.id];
     emit(`绑定 UID：${current.boundUid ? uidHint(current.boundUid) : '未锁定'}  |  当前凭据 UID：${auth && auth.ok ? `${uidHint(auth.uid)} (${auth.nickname})` : '无'}`);
     if (auth && auth.ok) {
       emit(`域名：${auth.domain || '-'}  |  上次刷新：${auth.lastRefresh ? formatLocalTime(auth.lastRefresh) : '-'}  |  过期：${auth.expiresAt ? formatLocalTime(auth.expiresAt) : '-'}`);
       if (auth.logoutMarker) emit(c.red(`登出标记：存在（${auth.logoutReason || 'logged-out'}）`));
-      const probe = probeAuthFile(auth.path);
+      const probe = !localOnly && probeAuthFile(auth.path);
       if (probe) {
         emit(`在线探活：${probe.ok ? c.green(`正常（余额 ${probe.remaining}）`) : c.red(`${probe.status}: ${probe.error}`)}`);
       }
@@ -428,7 +428,7 @@ function createApp(opts = {}) {
     if (procInfo.ok && !procInfo.codebuddy.length && !procInfo.conflicts.length) {
       emit(c.green('进程检查：未发现冲突进程或残留 CodeBuddy 会话。'));
     }
-    const lastSignin = readLastSigninSummary();
+    const lastSignin = !localOnly && readLastSigninSummary();
     if (lastSignin) emit(`最近签到：${lastSignin}`);
     emit(`运行日志：${logFile}`);
   }
@@ -455,7 +455,7 @@ function createApp(opts = {}) {
       unchanged:() => JSON.stringify(readJsonSafe(configPath) || {}) === JSON.stringify(fileCfg),
       save:(key,value) => require('./preferences.cjs').changeSetting(configPath,log,key,value),
       warnings:emit => printProcessWarnings(detectRunningProcesses(), plain, '切号时', emit),
-      diagnose:(data,emit) => diagnostics(data,plain,emit),
+      diagnose:(data,emit) => diagnostics(data,plain,emit,true),
       activities:data => process.env.CB_SHOW_ACTIVITIES === '1'
         ? aggregatePendingActivities(data.signinByAcct,data.linkedNames).items : []
     };

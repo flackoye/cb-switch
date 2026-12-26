@@ -236,3 +236,51 @@ test('card shortcut targets stable ID, without switching default', t=>{
   assert.equal(app.load().profiles[0].name,'first');
   assert.equal(app.load().active,active);
 });
+
+test('local account check keeps overlapping conflicts and never binds or probes',t=>{
+  const {app,base,bin,write,login}=fixture(t,{signinMode:'auto'});
+  const {accountCheck}=require('../src/account-health.cjs');
+  const dir=path.join(base,'workbuddy-auto-signin');
+  const marker=path.join(base,'unexpected');
+  fs.mkdirSync(dir);
+  for (const script of [path.join(dir,'signin.py'),path.join(bin,'cb_balance.py')])
+    fs.writeFileSync(script,"open("+JSON.stringify(marker)+",'w').close()");
+  const b=app.add('work').active;
+  login('a','orig');
+  login(b,'other');
+  const db=app.load();
+  db.profiles.find(x=>x.id==='a').boundUid='orig';
+  write(app.profilesFile,db);
+  const ctx=app.terminalContext();
+  const before=ctx.menuData(false,true);
+  write(app.profileAuthPath('a'),{account:{uid:'other'},auth:{expiresAt:1,refreshExpiresAt:1}});
+  const data=ctx.menuData(false,true);
+  const p=data.visible.find(x=>x.id==='a');
+  const result=accountCheck(data,p,before.authMap.a);
+  for(const signal of ['撞号','身份不符','访问已过期','刷新已过期','身份变化']) assert.ok(result.summary.includes(signal));
+  assert.ok(result.details.some(x=>x.includes('work')));
+  assert.equal(app.load().active,b);
+  assert.ok(!fs.existsSync(marker));
+});
+
+test('401 evidence stays with its UID and older errors do not prove a reconnect',()=>{
+  const {accountCheck}=require('../src/account-health.cjs');
+  const p={id:'one',name:'work',boundUid:'u'};
+  const auth={ok:true,uid:'u',mtimeMs:100};
+  const data={db:{profiles:[p]},authMap:{one:auth},snapshot:{profiles:[p]},
+    reg:{accounts:[{name:'personal',uid:'u'},{name:'work',uid:'different'}]},
+    balRes:{ts:5000,accounts:[{uid:'different',http:401},{uid:'u',status:'network'}]},
+    signinByAcct:{work:{http:401},personal:{tsMs:2000,result:'CLAIMED'}}};
+  const check=()=>accountCheck(data,p,{...auth,mtimeMs:1});
+  assert.equal(check().attention,false);
+  assert.doesNotMatch(check().details.join(' '),/401|重连/);
+  data.signinByAcct.personal={tsMs:2000,http:401};
+  assert.match(check().summary,/401/);
+  auth.mtimeMs=6000;
+  assert.equal(check().attention,false);
+  assert.match(check().summary,/401.*更新/);
+  data.balRes.accounts[1]={uid:'u',status:'auth_rejected',http:401};
+  data.balRes.ts=8000;
+  assert.match(check().summary,/401/);
+  assert.equal(check().attention,true);
+});

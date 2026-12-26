@@ -12,7 +12,7 @@ function fixture(keys) {
   const writes=[], views=[];
   const app={
     prefs:preferences({}), unchanged:()=>true, health:()=> '余额 33', signin:()=> '已签',
-    menuData:()=>({visible,db,current:visible.find(p=>p.id===db.active),snapshot:{profiles:visible.map(p=>({...p,active:p.id===db.active}))}}),
+    menuData:()=>({visible,db,authMap:{a:{ok:true,uid:'1'},b:{ok:true,uid:'2'}},reg:{accounts:[]},balRes:{accounts:[]},current:visible.find(p=>p.id===db.active),snapshot:{profiles:visible.map(p=>({...p,active:p.id===db.active}))}}),
     save:(key,value)=>{writes.push([key,value]);app.prefs[key]=value;},
     store:{load:()=>db,select:id=>{writes.push(id);db.active=id;},move:(...args)=>writes.push(args),
       mapProject:(...args)=>writes.push(args)}, warnings:()=>{}
@@ -114,18 +114,24 @@ test('switch stays on accounts, repeated Enter does not launch or write again',a
   assert.deepEqual(f.writes,['b']);
   assert.ok(f.views.every(v=>v.tab===0 && !v.notice?.startsWith('!')));
 });
-test('health summary keeps technical data and online probes behind Enter',async()=>{
+test('health summary keeps technical data behind Enter and browses without switching',async()=>{
   for (const expand of [false,true]) {
-    const f=fixture(['tab','up','up','return',...(expand?['return','return','s']:[]),'escape','escape']);
+    const f=fixture(['tab','up','up','return',...(expand?['down','return','return','s']:[]),'escape','escape']);
     let calls=0;
     f.app.activities=()=>[];
-    f.app.doctor=()=>({ok:true});
-    f.app.diagnose=(_,emit)=>{calls++;emit('UID private-path');};
+    let inspected;
+    const load=f.app.menuData;
+    let localReads=0;
+    f.app.menuData=(force,local)=>{if(local) {localReads++;assert.equal(force,false);}return load();};
+    f.app.diagnose=(_,emit)=>{calls++;inspected=_.current.id;emit('UID private-path');};
     await f.run();
     const summary=f.views.find(v=>v.title?.startsWith('健康检查'));
     assert.ok(summary);
     assert.doesNotMatch(JSON.stringify(summary),/private-path/);
+    assert.equal(localReads,1);
     assert.equal(calls,Number(expand));
+    assert.equal(inspected,expand?'b':undefined);
+    assert.deepEqual(f.writes,[]);
     assert.equal(f.views.filter(v=>v.readOnly).length,expand?3:0);
     assert.equal(f.views.at(-1).tab,0);
   }

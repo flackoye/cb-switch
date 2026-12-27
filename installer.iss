@@ -40,6 +40,7 @@ Name: "repairsignin"; Description: "安装或修复自动签到和本地提醒�
 Name: "takeover"; Description: "将已选的桌面快捷方式和开机自启指向新版（不迁移旧账号）"; GroupDescription: "从其他目录换装"; Flags: unchecked dontinheritcheck; Check: FreshInstall
 
 [Files]
+Source: "{#MyDistDir}\bin\migration.cjs"; Flags: dontcopy
 Source: "{#MyDistDir}\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "tasks.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install.ps1"; DestDir: "{app}"; Flags: ignoreversion
@@ -61,7 +62,7 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 
 [Code]
 var
-  SigninNotice: String;
+  SigninNotice, MigrationApproval: String;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
@@ -78,6 +79,45 @@ end;
 function ExistingInstall: Boolean;
 begin
   Result := not FreshInstall;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+  Args, ReportPath, Details: String;
+  Raw: AnsiString;
+begin
+  Result := '';
+  MigrationApproval := '';
+  if not FreshInstall or (ExpandConstant('{param:CBUPDATE|0}') = '1') then Exit;
+  if not FileExists(ExpandConstant('{tmp}\migration.cjs')) then ExtractTemporaryFile('migration.cjs');
+  ReportPath := ExpandConstant('{tmp}\migration.txt');
+  DeleteFile(ReportPath);
+  Args := '"' + ExpandConstant('{tmp}\migration.cjs') + '" wizard "' + ExpandConstant('{app}') + '"';
+  if WizardIsTaskSelected('autosignin') then Args := Args + ' 1' else Args := Args + ' 0';
+  if WizardIsTaskSelected('addtopath') then Args := Args + ' 1' else Args := Args + ' 0';
+  if not Exec('node.exe', Args + ' "' + ReportPath + '"', ExpandConstant('{tmp}'),
+              SW_HIDE, ewWaitUntilTerminated, Code) or not LoadStringFromFile(ReportPath, Raw) then begin
+    Result := '无法检查原有环境，请确认已安装 Node.js 18 或更高版本。';
+    Exit;
+  end;
+  Details := UTF8Decode(Raw);
+  if (Code <> 0) or (Length(Details) < 64) then begin
+    Result := '安装已暂停。' + Details;
+    Exit;
+  end;
+  MigrationApproval := Copy(Details, 1, 64);
+  Delete(Details, 1, 64);
+  if Details <> '' then begin
+    if WizardSilent then begin
+      Result := '迁移有以下影响，请使用交互式安装确认。' + #13#10 + Details;
+      Log(Result);
+      Exit;
+    end;
+    if SuppressibleMsgBox('检测到原有 CodeBuddy 环境。继续前请确认以下影响。' + #13#10#13#10 +
+      Details + #13#10#13#10 + '继续并沿用原环境吗？', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then
+      Result := '已暂停，未迁移。可返回调整安装选项或取消安装。';
+  end;
 end;
 
 function GetInstallArgs(Param: String): String;
@@ -101,6 +141,7 @@ begin
       Args := Args + ' -SigninMode off';
   end else if WizardIsTaskSelected('repairsignin') then
     Args := Args + ' -InstallAutoSignin';
+  if MigrationApproval <> '' then Args := Args + ' -MigrationApproval ' + MigrationApproval;
   Result := Args;
 end;
 

@@ -3,9 +3,17 @@
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $temp = [IO.Path]::GetTempPath()
-$root = Join-Path $temp ('cb-install-test-' + [guid]::NewGuid().ToString('N'))
+$sandbox = Join-Path $temp ('cb-install-test-' + [guid]::NewGuid().ToString('N'))
 $flags = @{ NoPath=$true; NoShortcut=$true; NoLaunch=$true; NoAutostart=$true; NoTasks=$true }
+$root = Join-Path $sandbox 'app'
+$testKeys = @('USERPROFILE','LOCALAPPDATA','APPDATA','CODEBUDDY_CONFIG_DIR','WORKBUDDY_CONFIG_DIR','CODEBUDDY_API_KEY','CODEBUDDY_AUTH_TOKEN','WORKBUDDY_API_KEY','WORKBUDDY_AUTH_TOKEN')
+$savedEnv = @{}
+foreach ($key in $testKeys) { $savedEnv[$key] = [Environment]::GetEnvironmentVariable($key) }
 try {
+    foreach ($key in $testKeys) { [Environment]::SetEnvironmentVariable($key,$null,'Process') }
+    $env:USERPROFILE = Join-Path $sandbox 'fixture-user'
+    $env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
+    $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
     New-Item -ItemType Directory -Path $root | Out-Null
     Copy-Item -LiteralPath "$repo\dist\bin" -Destination $root -Recurse
     Copy-Item -LiteralPath "$repo\install.ps1","$repo\tasks.ps1" -Destination $root
@@ -70,9 +78,24 @@ try {
     Test-FreshSetup 'default'
     $fakeTasks.WorkBuddyAutoSignin = [PSCustomObject]@{TaskName='WorkBuddyAutoSignin'; Actions=@([PSCustomObject]@{Arguments='external'})}
     Test-FreshSetup 'conflict'
+    # Pass the exact wizard plan through PowerShell. Do not use a real Windows profile.
+    $native = Join-Path $root 'native-case'
+    New-Item -ItemType Directory -Path $native | Out-Null
+    Copy-Item -LiteralPath "$repo\dist\bin" -Destination $native -Recurse
+    $auth = Join-Path $env:LOCALAPPDATA 'CodeBuddyExtension\Data\Public\auth\Tencent-Cloud.coding-copilot.info'
+    New-Item -ItemType Directory -Path (Split-Path $auth) -Force | Out-Null
+    [IO.File]::WriteAllText($auth,'{"account":{"uid":"sample"},"auth":{"accessToken":"fixture"}}')
+    $originalHash = (Get-FileHash $auth).Hash
+    & node "$native\bin\migration.cjs" wizard $native 0 0 "$native\plan.txt"
+    $approval = [IO.File]::ReadAllText("$native\plan.txt").Substring(0,64)
+    & "$root\install.ps1" @flags -InstallDir $native -MigrationApproval $approval -SigninMode off
+    $db = Get-Content "$native\profiles.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($db.active -ne 'native' -or $db.profiles[0].boundUid -ne 'sample' -or
+        (Test-Path "$native\default") -or (Get-FileHash $auth).Hash -ne $originalHash) { throw 'Adoption failed' }
     Write-Host 'PASS packaged upgrade, damaged config and mocked task ownership'
 } finally {
-    if ((Test-Path -LiteralPath $root) -and [IO.Path]::GetFullPath($root).StartsWith($temp+'cb-install-test-')) {
-        Remove-Item -LiteralPath $root -Recurse -Force
+    foreach ($key in $testKeys) { [Environment]::SetEnvironmentVariable($key,$savedEnv[$key],'Process') }
+    if ((Test-Path -LiteralPath $sandbox) -and [IO.Path]::GetFullPath($sandbox).StartsWith($temp+'cb-install-test-')) {
+        Remove-Item -LiteralPath $sandbox -Recurse -Force
     }
 }

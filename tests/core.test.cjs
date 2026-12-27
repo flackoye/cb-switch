@@ -34,6 +34,31 @@ function fixture(t, config={}) {
   return {base,root,bin,app,write,run,login,env};
 }
 
+test('existing npm CLI runs with an isolated home and preserves existing settings and project folders',t=>{
+  const {base,root,env,run,write}=fixture(t);
+  delete env.CB_CODEBUDDY_ENTRY;
+  env.APPDATA=path.join(base,'Roaming');
+  env.LOCALAPPDATA=path.join(base,'Local');
+  env.CODEBUDDY_CONFIG_DIR=path.join(base,'custom');
+  env.CODEBUDDY_API_KEY='fixture-only';
+  const script=path.join(env.APPDATA,'npm','node_modules','@tencent-ai','codebuddy-code','bin','codebuddy');
+  fs.mkdirSync(path.dirname(script),{recursive:true});
+  fs.writeFileSync(script,"const e=process.env; console.log(JSON.stringify([e.USERPROFILE,e.HOME,e.CODEBUDDY_CONFIG_DIR,e.WORKBUDDY_CONFIG_DIR,!!e.CODEBUDDY_API_KEY]))");
+  const original=path.join(base,'.codebuddy','projects','profile-a-demo');
+  const custom=path.join(env.CODEBUDDY_CONFIG_DIR,'settings.json');
+  write(custom,{theme:'original'});
+  write(path.join(original,'history.json'),{id:1});
+  const home=path.join(root,'a');
+  fs.mkdirSync(path.join(home,'.codebuddy','projects','demo'),{recursive:true});
+  const res=run(['run','-p','probe']);
+  assert.equal(res.status,0,res.stderr);
+  assert.deepEqual(JSON.parse(res.stdout),[home,home,path.join(home,'.codebuddy'),path.join(home,'.workbuddy'),false]);
+  assert.equal(fs.readFileSync(custom,'utf8'),'{"theme":"original"}');
+  assert.equal(fs.readFileSync(path.join(original,'history.json'),'utf8'),'{"id":1}');
+  assert.ok(!fs.lstatSync(original).isSymbolicLink());
+  assert.ok(!fs.existsSync(path.join(home,'.codebuddy','settings.json')));
+});
+
 test('commands report original error; repair works without workspace',t=>{
   const {run,env,root} = fixture(t);
   const res = run(['menu'],'L\n');

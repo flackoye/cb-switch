@@ -5,10 +5,14 @@ const crypto = require('node:crypto');
 const { withLock, atomicWriteJson, uidHint } = require('./files.cjs');
 const { validateProfileName, validateProfileId, detectUidConflicts, assertIdentity } = require('./identity.cjs');
 
-const AUTH_RELATIVE = ['AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth', 'Tencent-Cloud.coding-copilot.info'];
+const { AUTH_RELATIVE, localHome, same } = require('./migration.cjs');
 
 function createProfileStore({ root, profilesFile, log }) {
-  const home = id => path.join(root, id);
+  // The CLI overrides USERPROFILE in this process after selecting an isolated profile.
+  const initialHome = process.env.USERPROFILE;
+  let originalHome;
+  const isNative = id => id==='native' && !!originalHome;
+  const home = id => isNative(id) ? originalHome : path.join(root, id);
   const profileAuthPath = id => path.join(home(id), ...AUTH_RELATIVE);
 
   function readProfileAuth(id,parsed) {
@@ -68,6 +72,10 @@ function createProfileStore({ root, profilesFile, log }) {
   function load() {
     const db = JSON.parse(fs.readFileSync(profilesFile, 'utf8'));
     if (!db || !Array.isArray(db.profiles)) throw Error('账号清单格式无效');
+    if (db.originalHome !== undefined && (typeof db.originalHome !== 'string' ||
+        !path.isAbsolute(db.originalHome) || !same(db.originalHome,localHome(initialHome)) ||
+        !db.profiles.some(p=>p?.id==='native'))) throw Error('本机账号所属的 Windows 用户目录已变化，已停止访问');
+    originalHome = db.originalHome ? localHome(initialHome) : null;
     const seen = new Set();
     for (const p of db.profiles) {
       if (!p || !validateProfileId(p.id, root) || seen.has(p.id.toLowerCase())) {
@@ -87,6 +95,7 @@ function createProfileStore({ root, profilesFile, log }) {
 
   function check(id) {
     if (!validateProfileId(id, root)) throw Error(`非法账号目录 ID: ${id}`);
+    if (isNative(id)) return; // Only the verified Windows home may reuse custom config links.
     for (const dir of [home(id), path.join(home(id), '.codebuddy')]) {
       let st;
       try { st = fs.lstatSync(dir); } catch { throw Error(`目录不存在: ${dir}`); }
@@ -138,8 +147,8 @@ function createProfileStore({ root, profilesFile, log }) {
 
   // Keep the old file in memory only. Never publish an unchecked browser login.
   function prepareLogin(id) {
-    const target=profileAuthPath(id);
     const original=load().profiles.find(x=>x.id===id && !x.hidden);
+    const target=profileAuthPath(id);
     if(!original) throw Error('账号不可用');
     const snapshot=()=>[target,target+'.logged-out'].map(file=>{
       try { return fs.readFileSync(file,'base64'); }
@@ -280,7 +289,7 @@ function createProfileStore({ root, profilesFile, log }) {
     return { authMap, conflicts };
   }
 
-  return { prepareLogin, home, profileAuthPath, readProfileAuth, collectAuthState, load, check, select, add, setHidden, bindIdentity, canBind, captureFirst, rename, move, mapProject };
+  return { isNative, prepareLogin, home, profileAuthPath, readProfileAuth, collectAuthState, load, check, select, add, setHidden, bindIdentity, canBind, captureFirst, rename, move, mapProject };
 }
 
 module.exports = { createProfileStore };

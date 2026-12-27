@@ -1669,6 +1669,7 @@ namespace CBSwitchTray
     {
         private const string RunRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string RunRegName = "CBSwitchTray";
+        private const string ApprovalRegPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
         private readonly string _binDir;
         private readonly string _rootDir;
@@ -1792,14 +1793,27 @@ namespace CBSwitchTray
             return "node";
         }
 
+        private bool OwnsStartupEntry(RegistryKey key)
+        {
+            return key != null && String.Equals((key.GetValue(RunRegName) as string ?? "").Trim('"'),
+                IOPath.Combine(_binDir, "cb_tray.exe"), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool DisabledByWindows(byte[] approval)
+        {
+            return approval != null && approval.Length >= 4 &&
+                (BitConverter.ToUInt32(approval, 0) == 3 || BitConverter.ToUInt32(approval, 0) == 7);
+        }
+
         private bool IsAutostartEnabled()
         {
             try
             {
                 using (var key = Registry.CurrentUser.OpenSubKey(RunRegPath, false))
+                using (var approval = Registry.CurrentUser.OpenSubKey(ApprovalRegPath, false))
                 {
-                    return key != null && String.Equals((key.GetValue(RunRegName) as string ?? "").Trim('"'),
-                        IOPath.Combine(_binDir, "cb_tray.exe"), StringComparison.OrdinalIgnoreCase);
+                    return OwnsStartupEntry(key) && (approval == null ||
+                        !DisabledByWindows(approval.GetValue(RunRegName) as byte[]));
                 }
             }
             catch { return false; }
@@ -1812,13 +1826,13 @@ namespace CBSwitchTray
                 using (var key = Registry.CurrentUser.CreateSubKey(RunRegPath))
                 {
                     if (key == null) return;
-                    if (key.GetValue(RunRegName) != null)
+                    if (key.GetValue(RunRegName) != null && !OwnsStartupEntry(key))
                     {
-                        if (!IsAutostartEnabled())
-                        {
-                            _notify.ShowBalloonTip(3000, "CB Switch", "已保留其他安装的自启项", Forms.ToolTipIcon.Warning);
-                            return;
-                        }
+                        _notify.ShowBalloonTip(3000, "CB Switch", "已保留其他安装的自启项", Forms.ToolTipIcon.Warning);
+                        return;
+                    }
+                    if (IsAutostartEnabled())
+                    {
                         key.DeleteValue(RunRegName, false);
                         if (_popup != null && _popup.IsVisible) _popup.FlashFooter("已关闭开机自启", false);
                     }
@@ -1826,6 +1840,13 @@ namespace CBSwitchTray
                     {
                         string exePath = Process.GetCurrentProcess().MainModule.FileName;
                         key.SetValue(RunRegName, "\"" + exePath + "\"");
+                        // Only an explicit enable action may clear a disabled startup flag.
+                        using (var approval = Registry.CurrentUser.OpenSubKey(ApprovalRegPath, true))
+                        {
+                            if (approval != null && DisabledByWindows(approval.GetValue(RunRegName) as byte[]))
+                                approval.DeleteValue(RunRegName, false);
+                        }
+                        if (!IsAutostartEnabled()) throw new InvalidOperationException("请在 Windows 启动应用中启用 CB Switch");
                         if (_popup != null && _popup.IsVisible) _popup.FlashFooter("已开启开机自启", false);
                     }
                 }

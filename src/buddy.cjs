@@ -14,7 +14,7 @@ const { parseSigninLogText, aggregatePendingActivities, evaluateWatchAlerts, com
 const { findBalance, summarize } = require('./status.cjs');
 
 const LOG_MAX_BYTES = 256 * 1024;
-const AUTH_TOKEN_ENV_KEYS = ['CODEBUDDY_AUTH_TOKEN', 'CODEBUDDY_API_KEY', 'WORKBUDDY_AUTH_TOKEN', 'WORKBUDDY_API_KEY'];
+const { TOKEN_KEYS: AUTH_TOKEN_ENV_KEYS } = require('./migration.cjs');
 
 function readJsonSafe(filePath) {
   try { return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')); }
@@ -196,6 +196,7 @@ function createApp(opts = {}) {
 
   function isolated(id) {
     requireConfig();
+    load(); // Validate the original Windows home before choosing a repair target.
     if(!entry || !path.isAbsolute(entry) || !fs.existsSync(entry))
       throw Error('未找到官方 CodeBuddy CLI，请检查 codebuddyEntry');
     return stability.loginIsolated({root,store,id,entry,env:cliEnvironment,sessions,log});
@@ -265,6 +266,7 @@ function createApp(opts = {}) {
   }
 
   function syncProjectLinks(db) {
+    if (db.originalHome) return; // Keep isolated histories out of the adopted environment.
     try {
       const base = projectsBaseOverride || path.join(origHome, '.codebuddy', 'projects');
       if (!fs.existsSync(base)) return;
@@ -366,11 +368,11 @@ function createApp(opts = {}) {
     const env = process.env;
     const dir = home(db.active);
     const cwdResolved = path.resolve(process.cwd()).toLowerCase();
-    if (origHome && cwdResolved === path.resolve(origHome).toLowerCase()) {
+    if (!store.isNative(db.active) && origHome && cwdResolved === path.resolve(origHome).toLowerCase()) {
       const ws = path.join(root, 'workspace');
       if (fs.existsSync(ws)) process.chdir(ws);
     }
-    cliEnvironment(dir,env);
+    if (!store.isNative(db.active)) cliEnvironment(dir,env);
     process.argv = [process.execPath, entry, ...args];
     require(entry);
   }

@@ -1,6 +1,7 @@
 # One-click installer for CB Switch (Windows 10/11)
 # Preserve profiles and user settings. Default to daily sign-in on fresh installs only.
 param(
+    [string]$MigrationApproval,
     [switch]$NoPath,
     [switch]$NoShortcut,
     [switch]$ReplaceEntrypoints,
@@ -62,38 +63,50 @@ if (!(Test-Path -LiteralPath "$PSScriptRoot\src\buddy.cjs") -and
     & $buildScript -OutDir $binDir
 }
 
-# 3. Initialize profiles.json + default isolated folder if missing
-New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "workspace") | Out-Null
-$profilesPath = Join-Path $InstallDir "profiles.json"
+# Plan before initializing a profile or changing any system integration.
+$profilesPath = Join-Path $InstallDir 'profiles.json'
 $cfgPath = Join-Path $binDir 'config.json'
 $fresh = !(Test-Path -LiteralPath $profilesPath) -and !(Test-Path -LiteralPath $cfgPath)
-if (-not (Test-Path -LiteralPath $profilesPath)) {
-    $defaultDir = Join-Path $InstallDir "default\.codebuddy"
-    New-Item -ItemType Directory -Force -Path $defaultDir | Out-Null
-    $initJson = @'
-{
-  "active": "default",
-  "profiles": [
-    { "id": "default", "name": "default", "firstLoginPending": true }
-  ]
-}
-'@
-    [System.IO.File]::WriteAllText($profilesPath, $initJson, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Host "[OK] Created initial profiles.json (profile: default)." -ForegroundColor Green
+if ($fresh -and !$NoTasks -and !$SigninMode) { $SigninMode = 'auto' }
+if ($InstallAutoSignin) { $SigninMode = 'auto' }
+if (!(Test-Path -LiteralPath $profilesPath)) {
+    if (!$fresh) { throw 'Missing profiles.json. Restore it before upgrading.' }
+    if (!$hasNode) { throw 'Node.js 18+ required for migration checks.' }
+    $migration = Join-Path $binDir 'migration.cjs'
+    $auto = [int]($SigninMode -eq 'auto')
+    $route = [int](!$NoPath)
+    if (!$MigrationApproval) {
+        $encoding = [Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $raw = & node $migration plan $InstallDir $auto $route
+            if ($LASTEXITCODE) { throw 'Migration preflight failed.' }
+            $plan = $raw | ConvertFrom-Json
+        } finally { [Console]::OutputEncoding = $encoding }
+        if ($plan.message) {
+            Write-Warning $plan.message
+            if ([Console]::IsInputRedirected -or (Read-Host 'Continue with original environment? [y/N]') -ine 'y') {
+                throw 'Cancelled before migration.'
+            }
+        }
+        $MigrationApproval = $plan.key
+    }
+    & node $migration init $InstallDir $auto $route $MigrationApproval
+    if ($LASTEXITCODE) { throw 'Migration stopped. Check the original environment and retry.' }
 } else {
+    if ($MigrationApproval) { throw 'A profile appeared during installation. Retry setup.' }
     Write-Host "[OK] Kept existing profiles.json." -ForegroundColor Green
 }
+New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "workspace") | Out-Null
 
 # 4. Preserve existing settings on upgrade. NoTasks also suppresses implicit downloads.
 $signinResult = 0
-if ($fresh -and !$NoTasks -and !$SigninMode) { $SigninMode = 'auto' }
 $cfg = @{}
 if (Test-Path -LiteralPath $cfgPath) {
     $loaded = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($loaded -isnot [PSCustomObject]) { throw 'Invalid config.json; preserved original.' }
     foreach ($p in $loaded.PSObject.Properties) { $cfg[$p.Name] = $p.Value }
 }
-if ($InstallAutoSignin) { $SigninMode = 'auto' }
 if ($SigninMode) {
     if ($SigninMode -eq 'auto') {
         Write-Host 'Setting up daily sign-in (00:05), online checks using local login snapshots, and alerts.'

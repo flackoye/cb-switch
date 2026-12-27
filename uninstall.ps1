@@ -40,8 +40,8 @@ if ($userPath) {
 $lnkPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "CB Switch.lnk"
 if (Test-Path -LiteralPath $lnkPath) {
     try {
-        $shell = New-Object -ComObject WScript.Shell
-        $tgt = $shell.CreateShortcut($lnkPath).TargetPath
+        . "$binDir\shortcut.ps1"
+        $tgt = [CBSwitch.DesktopLink]::Target($lnkPath)
         if ($tgt -and ($tgt -ieq (Join-Path $binDir 'cbpick.cmd'))) {
             Remove-Item -LiteralPath $lnkPath -Force -ErrorAction SilentlyContinue
         }

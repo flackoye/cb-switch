@@ -12,7 +12,7 @@ if (!(Test-Path -LiteralPath $csc)) {
 
 New-Item -ItemType Directory -Force -Path $OutDir, (Join-Path $OutDir "icons") | Out-Null
 
-foreach ($f in @("buddy.cjs","migration.cjs","stability.cjs","terminal.cjs","account-health.cjs","screen.cjs","update.cjs","cb_motion.cjs","preferences.cjs","files.cjs","identity.cjs","profile-store.cjs","signin-log.cjs","workbuddy.cjs","status.cjs","cb_balance.py","cb_watch.pyw","cb_toast.ps1","cb_tray.cs","cbpick.cmd","codebuddy.cmd")) {
+foreach ($f in @("buddy.cjs","migration.cjs","stability.cjs","terminal.cjs","account-health.cjs","screen.cjs","update.cjs","cb_motion.cjs","preferences.cjs","files.cjs","identity.cjs","profile-store.cjs","signin-log.cjs","workbuddy.cjs","status.cjs","cb_balance.py","cb_watch.pyw","cb_toast.ps1","shortcut.ps1","cb_tray.cs","cbpick.cmd","codebuddy.cmd")) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "src\$f") -Destination (Join-Path $OutDir $f) -Force
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "icons\buddy-ribbon-v1.ico") -Destination (Join-Path $OutDir "icons\buddy-ribbon-v1.ico") -Force

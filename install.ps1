@@ -206,15 +206,13 @@ if (-not $NoShortcut) {
         $desktop = [Environment]::GetFolderPath("Desktop")
         $lnkPath = Join-Path $desktop "CB Switch.lnk"
         $icoPath = Join-Path $binDir "icons\buddy-ribbon-v1.ico"
-        $shell = New-Object -ComObject WScript.Shell
-        $sc = $shell.CreateShortcut($lnkPath)
+        . "$binDir\shortcut.ps1"
         $target = Join-Path $binDir "cbpick.cmd"
-        if (!$ReplaceEntrypoints -and $sc.TargetPath -and $sc.TargetPath -ine $target) { throw 'Desktop shortcut belongs to another installation.' }
-        $sc.TargetPath = $target
-        $sc.WorkingDirectory = $binDir
-        if (Test-Path -LiteralPath $icoPath) { $sc.IconLocation = "$icoPath,0" }
-        $sc.Description = "CB Switch - CodeBuddy CLI Profile Switcher"
-        $sc.Save()
+        if (!$ReplaceEntrypoints -and (Test-Path -LiteralPath $lnkPath) -and
+            [CBSwitch.DesktopLink]::Target($lnkPath) -ine $target) {
+            throw 'Desktop shortcut belongs to another installation.'
+        }
+        [CBSwitch.DesktopLink]::Save($lnkPath,$target,$icoPath)
         Write-Host "[OK] Created Desktop shortcut: CB Switch.lnk" -ForegroundColor Green
     } catch {
         Write-Host "[!] Could not create shortcut: $($_.Exception.Message)" -ForegroundColor Yellow

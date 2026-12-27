@@ -1,0 +1,41 @@
+name: Windows acceptance
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Profiles, migration, terminal and update tests
+        run: node --test tests/core.test.cjs tests/terminal.test.cjs tests/update.test.cjs tests/migration.test.cjs
+      - name: Compiled tray and isolated installation
+        run: .\tests\smoke.ps1
+      - name: Package, upgrade and task ownership
+        run: |
+          .\build.ps1 -OutDir .\dist\bin
+          .\tests\install.ps1
+      - name: Compile Windows installer
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --version=6.7.3 -y --no-progress
+            if ($LASTEXITCODE) { throw 'Inno Setup installation failed' }
+          }
+          & $compiler /Q installer.iss
+      - name: Test real Setup and uninstall on disposable Windows
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: .\tests\runner-setup.ps1

@@ -52,6 +52,7 @@ namespace CBSwitchTray
         public bool signinEnabled { get; set; }
         public bool todaySigned { get; set; }
         public int? streakDays { get; set; }
+        public bool signinPending { get; set; }
         public bool signinError { get; set; }
         public string signinResult { get; set; }
     }
@@ -1373,7 +1374,7 @@ namespace CBSwitchTray
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            // Indicator rail: dot appears ONLY for error, warning, or active account (no green dots on normal rows)
+            // Keep the indicator rail quiet for healthy inactive accounts.
             ScaleTransform dotScale = null;
             if (isBad || isWarn || r.active)
             {
@@ -1564,9 +1565,11 @@ namespace CBSwitchTray
             else if (r.blockedReason == "uid_mismatch") status = "身份与绑定不符";
             else if (r.blockedReason == "logged_out") status = "已登出 · 需重登";
             else if (r.blockedReason == "expired" || r.balanceStatus == "expired") status = "凭据已过期 · 重登";
-            else if (r.balanceStatus == "auth_rejected") status = "凭据失效 · 需重登";
             else if (!r.loggedIn) status = "未登录 · 终端登录";
-            else if (r.signinError) status = (r.todaySigned ? "已签 · 异常 " : "签到异常 · ") + (string.IsNullOrEmpty(r.signinResult) ? "请检查" : r.signinResult);
+            else if (r.balanceStatus == "auth_rejected") status = "余额认证被拒 · 请检查";
+            else if (r.balanceStatus == "pending") status = "凭据已更新 · 待刷新";
+            else if (r.signinPending) status = (r.todaySigned ? "已签" : "未签") + " · 等待复检";
+            else if (r.signinError) status = (r.todaySigned ? "已签 · " : "未签 · ") + (r.signinResult == "AUTH_REJECTED" ? "签到认证被拒" : "检查异常");
             else if (r.stale && r.sampledAt > 0) status = "缓存 · " + DateTimeOffset.FromUnixTimeMilliseconds(r.sampledAt).ToLocalTime().ToString("MM-dd HH:mm");
             else if (r.balanceStatus == "network") status = "网络波动 · 未判掉线";
             else if (r.balanceStatus == "forbidden") status = "余额查询无权限";

@@ -100,6 +100,46 @@ test('same identity counted once, no name fallback to conflicting UID',t=>{
   assert.equal(JSON.parse(run(['status-json','--cached']).stdout).total,27);
 });
 
+test('old 401 requires recheck, fresh 401 stays visible and duplicate identity takes priority',()=>{
+  const {summarize}=require('../src/status.cjs');
+  const db={active:'a',profiles:[{id:'a',name:'work',boundUid:'u'}]};
+  const auth={ok:true,uid:'u',hasAccessToken:true,lastRefresh:6000};
+  const conflicts=new Map();
+  const states={a:{linked:true,name:'work',uid:'u'}};
+  const balances={ts:3000,accounts:[{uid:'u',status:'auth_rejected',http:401}]};
+  const signin={work:{todaySigned:true,needsAttention:true,result:'AUTH_REJECTED',tsMs:3000}};
+  const row=()=>summarize(db,{a:auth},conflicts,states,balances,signin,'auto').profiles[0];
+  assert.equal(row().balanceStatus,'pending');
+  assert.equal(row().severity,'warning');
+  assert.ok(row().signinPending && row().todaySigned && !row().balanceOk);
+  balances.ts=7000;
+  assert.equal(row().balanceStatus,'auth_rejected');
+  assert.equal(row().severity,'error');
+  signin.work.tsMs=7000;
+  assert.ok(row().signinError && !row().signinPending);
+  conflicts.set('a',['personal']);
+  assert.equal(row().blockedReason,'duplicate_uid');
+  assert.equal(row().balanceStatus,'');
+});
+
+test('only a newer successful registry poll clears a rejected check-in log',t=>{
+  const {base,login,write,app}=fixture(t,{signinMode:'read'});
+  const day=require('../src/files.cjs').formatLocalDate(Date.now());
+  const dir=path.join(base,'workbuddy-auto-signin');
+  login('a','u');
+  const row=(time,code)=>{
+    write(path.join(dir,'accounts','accounts.json'),{accounts:[{
+      uid:'u',name:'work',last_run_at:day+'T'+time,last_result:'ALREADY',last_code:code
+    }]});
+    fs.writeFileSync(path.join(dir,'signin.log'),'['+day+' 01:00:00] '+JSON.stringify({account:'work',result:'AUTH_REJECTED',http:401}));
+    return app.status(false,true).profiles[0];
+  };
+  assert.equal(row('00:30:00',0).signinError,true);
+  assert.equal(row('02:00:00',1).signinError,true);
+  const recovered=row('02:00:00',0);
+  assert.ok(recovered.todaySigned && !recovered.signinError);
+});
+
 test('successful check-in and a subsequent error are both preserved',()=>{
   const text=['CLAIMED','AUTH_REJECTED'].map((result,i)=>
     '[2026-01-01 0'+(i+1)+':00:00] '+JSON.stringify({account:'work',result})).join('\n');

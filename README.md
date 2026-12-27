@@ -22,13 +22,13 @@
 ## 一键安装
 
 ### 方式一：单文件安装向导（推荐，双击全自动）
-前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.4.0.exe`**，双击按向导勾选即可自动完成：
+前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.4.1.exe`**，双击按向导勾选即可自动完成：
 - 安装预编译 `cb_tray.exe` 与 CLI 脚本到 `%LOCALAPPDATA%\CBSwitch`（无需管理员权限）
 - 初始化 `profiles.json`、配置用户 `PATH`、创建桌面/开始菜单快捷方式、开启托盘自启
 - **新装默认勾选自动签到**，可在安装时取消。安装包内含 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 固定版本 `850f247`，验证 SHA-256，保留 MIT 许可证并配置定时签到与掉线告警
 
 ### 方式二：绿色版 `.zip` / 源码安装
-- 绿色版：下载 `cb-switch-v1.4.0-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
+- 绿色版：下载 `cb-switch-v1.4.1-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
 - 源码版：
 ```powershell
 git clone https://github.com/flackoye/cb-switch.git

@@ -92,6 +92,7 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
             credPath,
             credMtimeMs,
             exists,
+            last_code:a.last_code,
             last_run_at: String(a.last_run_at || ''),
             last_result: String(a.last_result || ''),
           };
@@ -362,11 +363,21 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
     const reg = regInput || loadAutoRegistry();
     for (const a of reg.accounts || []) {
       const key = String(a.name || '').toLowerCase();
-      if (!key || byAcct[key]) continue;
+      if (!key) continue;
       if (!a.last_run_at && !a.last_result) continue;
       const date = String(a.last_run_at || '').slice(0, 10);
       const result = String(a.last_result || '').toUpperCase();
       const isOk = result === 'CLAIMED' || result === 'ALREADY';
+      // A successful idle poll can update the registry without appending a log.
+      const previous=byAcct[key];
+      if(previous) {
+        const tsMs=Date.parse(a.last_run_at);
+        if(isOk && a.last_code===0 && tsMs>previous.tsMs && date===today) {
+          byAcct[key]={...previous,tsMs,date,ts:formatLocalTime(tsMs),result,
+            todaySigned:true,needsAttention:false,code:0,http:null,report:''};
+        }
+        continue;
+      }
       byAcct[key] = {
         name: a.name,
         ts: String(a.last_run_at || '').replace('T', ' ').slice(0, 19),

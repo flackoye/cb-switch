@@ -172,9 +172,13 @@ function createApp(opts = {}) {
   function formatSigninTag(row, c) {
     if (!row.signinEnabled) return c.dim('签到未启用');
     const label = row.todaySigned ? '今日已签' : '今日未签';
-    if (row.signinError) return c.red(label + ' · 检查异常 ' + row.signinResult);
-    const text = label + (row.streakDays != null ? ' · 连签' + row.streakDays + '天' : '');
-    return row.todaySigned ? text : c.yellow(text);
+    if (['expired','logged_out','invalid_auth'].includes(row.blockedReason))
+      return c.red('● 登录失效 · 请重新登录');
+    if (row.blockedReason) return c.red('● '+label+' · 请核对账号');
+    if (row.signinPending) return c.yellow('● '+label+' · 凭据已更新，等待复检');
+    if (row.signinError) return c.red('● '+label+(row.signinResult==='AUTH_REJECTED'?' · 签到认证被拒':' · 签到检查异常'));
+    const text = '● '+label + (row.streakDays != null ? ' · 连签 '+row.streakDays+' 天' : '');
+    return row.todaySigned ? c.green(text) : c.yellow(text);
   }
 
   function balanceTargets(db,authMap,conflicts) {

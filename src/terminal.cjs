@@ -235,8 +235,8 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     const items=snapshot.profiles.map(p=>{
       const health=app.health(p), sign=app.signin(p);
       return {cells:[p.name+(p.active?'  ✓':''),health,sign],
-        tones:[p.active?'mint':null,p.severity==='error'?'red':p.low || p.stale?'amber':'green',
-          p.signinError?'red':p.todaySigned?'green':'muted'],
+        tones:[p.active?'mint':null,p.blockedReason || (!p.balanceOk && p.severity==='error')?'red':p.low || p.stale || (!p.balanceOk && p.balanceStatus)?'amber':'green',
+          !p.signinEnabled?'muted':p.blockedReason || p.signinError?'red':p.signinPending || !p.todaySigned?'amber':'green'],
         detail:p.loggedIn===false ? 'Enter 登录此账号' : p.blockedReason ? health+' · 在「账号管理」中选择登录修复' :
           p.active ? '当前默认账号 · 切换只影响新会话' : 'Enter 将 '+p.name+' 设为默认账号'};
     });

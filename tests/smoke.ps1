@@ -16,6 +16,20 @@ try {
     if ($settings.theme -ne 'dark') { throw 'Terminal settings launcher failed' }
     # Exercise the real compiled process runner without starting a tray instance.
     $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$root\bin\cb_tray.exe"))
+    $popup = $assembly.GetType('CBSwitchTray.TrayPopupWindow', $true)
+    $subtext = $popup.GetMethod('BuildSubText', [Reflection.BindingFlags]'Static,NonPublic')
+    $row = $assembly.CreateInstance('CBSwitchTray.ProfileRow')
+    $row.loggedIn = $true
+    $row.balanceStatus = 'pending'
+    $pending = $subtext.Invoke($null,@($row,$false,$false,$false))
+    $row.balanceStatus = 'auth_rejected'
+    $rejected = $subtext.Invoke($null,@($row,$true,$false,$false))
+    $row.blockedReason = 'duplicate_uid'
+    $row.conflictWith = [string[]]@('personal')
+    $blocked = $subtext.Invoke($null,@($row,$true,$false,$false))
+    if (!$pending -or !$rejected -or $pending -eq $rejected -or !$blocked.Contains('personal')) {
+        throw 'Tray did not distinguish pending, rejected and conflicting identities'
+    }
     $type = $assembly.GetType('CBSwitchTray.TrayApp', $true)
     $obj = [Runtime.Serialization.FormatterServices]::GetUninitializedObject($type)
     $flags = [Reflection.BindingFlags]'Instance,NonPublic'

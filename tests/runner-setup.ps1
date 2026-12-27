@@ -40,7 +40,11 @@ $db = "$app\profiles.json"
 if ((Get-Content $db -Raw -Encoding UTF8 | ConvertFrom-Json).active -ne 'native') { throw 'Settings not adopted' }
 $profileHash = (Get-FileHash $db).Hash
 if ((Get-Startup) -ne ('"' + $app + '\bin\cb_tray.exe"')) { throw 'Unexpected startup target' }
-if (!(Test-Path $link)) { throw "Shortcut missing at $link" }
+if (!(Test-Path $link)) {
+    Write-Host "Desktop exists: $(Test-Path (Split-Path $link)); code page: $([Text.Encoding]::Default.CodePage)"
+    & "$app\install.ps1" -NoPath -NoLaunch -NoTasks -NoAutostart
+    throw "Shortcut missing at $link after EXE installation"
+}
 $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
 $explorer = (New-Object -ComObject Shell.Application).Namespace((Split-Path $link)).ParseName('CB Switch.lnk').GetLink.Path
 Write-Host "Shortcut target: WScript=[$target] Explorer=[$explorer] expected=[$app\bin\cbpick.cmd]"

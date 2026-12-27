@@ -173,6 +173,15 @@ if (-not $NoPath) {
     if ($userPath) {
         $parts = $userPath.Split(';') | Where-Object { $_ -and $_.TrimEnd('\') -ine $binDir.TrimEnd('\') }
     }
+    # Keep previously registered 1.4+ launchers on the same installation.
+    $entryDir = Join-Path $env:LOCALAPPDATA 'CB-Switch-Entry'
+    [IO.Directory]::CreateDirectory($entryDir) | Out-Null
+    $pointer = Join-Path $entryDir 'active.json'
+    $stage = Join-Path $entryDir ([guid]::NewGuid().ToString('N') + '.tmp')
+    [IO.File]::WriteAllText((Join-Path $binDir '.cb-managed'), '1')
+    [IO.File]::WriteAllText($stage, (@{bin=$binDir} | ConvertTo-Json -Compress))
+    if ([IO.File]::Exists($pointer)) { [IO.File]::Replace($stage,$pointer,($stage + '.bak')); [IO.File]::Delete($stage + '.bak') }
+    else { [IO.File]::Move($stage,$pointer) }
     $newPath = (@($binDir) + $parts) -join ';'
     [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
     Write-Host "[OK] Added bin\ to front of User PATH (restart terminals to take effect)." -ForegroundColor Green

@@ -14,7 +14,7 @@ function fixture(t, config={}) {
   const root = path.join(base,'CB Switch');
   const bin = path.join(root,'bin');
   fs.mkdirSync(bin,{recursive:true});
-  for (const file of fs.readdirSync(path.dirname(source)).filter(f=>f.endsWith('.cjs'))) {
+  for (const file of fs.readdirSync(path.dirname(source)).filter(f=>f.endsWith('.cjs') || f==='codebuddy.cmd')) {
     fs.copyFileSync(path.join(path.dirname(source),file),path.join(bin,file));
   }
   const write = (file, value) => {
@@ -22,7 +22,7 @@ function fixture(t, config={}) {
     fs.writeFileSync(file, JSON.stringify(value));
   };
   write(path.join(bin,'config.json'), config);
-  const app = createApp({root,config});
+  const app = createApp({root,config,entry:path.join(base,'fake.cjs')});
   const env = {...process.env,USERPROFILE:base,HOME:base,CB_AUTO_SIGNIN_DIR:'',
     CB_CODEBUDDY_ENTRY:path.join(base,'fake.cjs')};
   fs.writeFileSync(env.CB_CODEBUDDY_ENTRY,"console.log('FAKE_OK')");
@@ -374,4 +374,128 @@ test('interrupted login recovery respects read-only checks, expiry, logout and h
   assert.equal(check(),undefined);
   ctx.menuData(false);
   assert.equal(check(),'second');
+});
+
+test('repair does not send /login as a model prompt even with an older parent',t=>{
+  const {run,env}=fixture(t);
+  fs.writeFileSync(env.CB_CODEBUDDY_ENTRY,"console.log(JSON.stringify(process.argv.slice(2)))");
+  for(const args of [['repair','a','/login'],['repair','a']]){
+    const out=run(args);
+    assert.equal(out.status,0,out.stderr);
+    assert.deepEqual(JSON.parse(out.stdout),[]);
+  }
+  assert.deepEqual(JSON.parse(run(['repair','a','--acp']).stdout),['--acp']);
+});
+
+test('isolated login preserves the original on cancellation, wrong UID, hidden owner and concurrent changes',async t=>{
+  const {app,env,root,login,write}=fixture(t);
+  const ctx=app.terminalContext();
+  const b=app.add('other').active;
+  login(b,'other');app.bindIdentity(b,'other',undefined);
+  app.select('a');app.setHidden(b,true);
+  login('a','original'); app.bindIdentity('a','original',undefined);
+  const target=app.profileAuthPath('a');
+  const old=fs.readFileSync(target);
+  const fake=(uid,extra='')=>fs.writeFileSync(env.CB_CODEBUDDY_ENTRY,[
+    "const fs=require('fs'),path=require('path'),assert=require('assert');",
+    "assert.equal(process.env.HOME,process.env.USERPROFILE);assert.equal(process.argv.length,2);",
+    "const file=path.join(process.env.HOME,"+JSON.stringify(path.relative(app.home('a'),target))+");",
+    "fs.mkdirSync(path.dirname(file),{recursive:true});",
+    "fs.writeFileSync(file, JSON.stringify({account:{uid:"+JSON.stringify(uid)+"},auth:{accessToken:'new-test'}}));",extra
+  ].join('\n'));
+  assert.match((await ctx.launchAndSync('a',true)).notice,/取消/);
+  for(const uid of ['other','unknown']){
+    fake(uid);
+    const post=await ctx.launchAndSync('a',true);
+    assert.match(post.notice,uid==='other'?/属于/:/不符/);
+    assert.deepEqual(fs.readFileSync(target),old);
+  }
+  fake('original',"fs.appendFileSync("+JSON.stringify(target)+",' ');");
+  assert.match((await ctx.launchAndSync('a',true)).notice,/期间/);
+  assert.equal(fs.readFileSync(target,'utf8'),old.toString()+' ');
+  fake('original');
+  fs.writeFileSync(target+'.logged-out','1');
+  assert.equal((await ctx.launchAndSync('a',true)).auth.uid,'original');
+  assert.equal(app.readProfileAuth('a').logoutMarker,false);
+  assert.equal(JSON.parse(fs.readFileSync(target)).auth.accessToken,'new-test');
+  assert.ok(!fs.readdirSync(root).some(x=>x.startsWith('.login-')));
+  assert.ok(!fs.readFileSync(app.logFile,'utf8').includes('new-test'));
+  const release=ctx.sessions.enter('a',false);
+  try {assert.match((await ctx.launchAndSync('a',true)).notice,/正在使用/);}
+  finally {release();}
+  assert.equal(ctx.sessions.count('a'),0);
+  const id=app.add('first').active;
+  fake('first');
+  assert.equal((await ctx.launchAndSync(id,true)).auth.uid,'first');
+  assert.equal(app.load().profiles.find(x=>x.id===id).boundUid,'first');
+});
+
+test('scheduled snapshot sync compares refresh times and never overwrites a newer snapshot',t=>{
+  const {base,app,run,write}=fixture(t,{signinMode:'auto'});
+  const dir=path.join(base,'workbuddy-auto-signin'),called=path.join(dir,'called');
+  write(path.join(dir,'accounts','accounts.json'),{accounts:[{uid:'u',name:'a',credential:'a.info'}]});
+  fs.writeFileSync(path.join(dir,'signin.py'),"open('called','w').write('bind')\nprint('{\"result\":\"BOUND\"}')");
+  const auth=n=>({account:{uid:'u'},auth:{accessToken:'test'+n,lastRefreshTime:n}});
+  write(path.join(dir,'accounts','a.info'),auth(2));
+  write(app.profileAuthPath('a'),auth(1));
+  assert.equal(run(['sync-snapshots']).status,0);
+  assert.ok(!fs.existsSync(called));
+  write(app.profileAuthPath('a'),auth(3));
+  assert.equal(run(['status-json','--cached']).status,0);
+  assert.ok(!fs.existsSync(called));
+  assert.equal(run(['sync-snapshots']).status,0);
+  assert.ok(fs.existsSync(called));
+});
+
+test('managed stale launcher delegates ACP to the chosen installation only',t=>{
+  const {base,bin,env,run,login,app,write}=fixture(t);
+  const second=fixture(t);
+  env.LOCALAPPDATA=base;
+  login('a','old');
+  second.login('a','new');
+  fs.writeFileSync(env.CB_CODEBUDDY_ENTRY,'console.log(JSON.stringify([process.env.HOME,...process.argv.slice(2)]))');
+  const file=path.join(base,'CB-Switch-Entry','active.json');
+  write(file,{bin:second.bin});
+  const args=['run','--acp','project with spaces'];
+  assert.equal(JSON.parse(run(args).stdout)[0],app.home('a'));
+  for(const x of [bin,second.bin]) fs.writeFileSync(path.join(x,'.cb-managed'),'');
+  const child=run(args);
+  assert.equal(child.status,0,child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout),[second.app.home('a'),...args.slice(1)]);
+  write(file,{bin:path.join(base,'missing')});
+  assert.equal(run(args).status,1);
+});
+
+test('online check reports the scope of a probe and skips conflicting accounts',t=>{
+  const {base,bin,app,login}=fixture(t,{signinMode:'auto'});
+  const upstream=path.join(base,'workbuddy-auto-signin');
+  fs.mkdirSync(upstream);
+  fs.writeFileSync(path.join(upstream,'signin.py'),'');
+  const probe=app.terminalContext().onlineCheck;
+  login('a','one');
+  const fake=result=>fs.writeFileSync(path.join(bin,'cb_balance.py'),"print('"+JSON.stringify({accounts:[result]})+"')");
+  fake({ok:true,uid:'one'});
+  assert.match(probe('a'),/接受/);
+  fake({http:401,uid:'one'});
+  assert.match(probe('a'),/拒绝/);
+  fake({status:'network'});
+  assert.match(probe('a'),/无法判断/);
+  login(app.add('b').active,'one');
+  assert.match(probe('a'),/本地身份/);
+});
+
+test('failed profile write restores previous login and logout marker',t=>{
+  const {app,login}=fixture(t);
+  login('a','old');
+  const file=app.profileAuthPath('a');
+  const old=fs.readFileSync(file);
+  fs.writeFileSync(file+'.logged-out','marker');
+  const commit=app.terminalContext().store.prepareLogin('a');
+  login('staged','old');
+  fs.appendFileSync(app.profileAuthPath('staged'),' ');
+  fs.mkdirSync(app.profilesFile+'.bak');
+  assert.throws(()=>commit('staged'),/EISDIR|EPERM|EACCES|EEXIST|ENOTEMPTY/);
+  assert.deepEqual(fs.readFileSync(file),old);
+  assert.equal(fs.readFileSync(file+'.logged-out','utf8'),'marker');
+  assert.equal(app.load().profiles[0].boundUid,undefined);
 });

@@ -211,14 +211,16 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       if(await pick('当前默认  ·  '+p.name,[item('取消',info),item('启动 CodeBuddy',info,'mint')])!==1)return;
     }
     guard();
+    if(login && app.sessions?.count(p.id)){notice='请先关闭此账号的 CLI 或 Orca 会话，再登录修复';return false;}
     ui.close();
     let post;
     try {
-      if(login && process.stdout.isTTY) process.stdout.write('请按 CodeBuddy 提示登录。如果未弹出登录，请输入 /login。完成后输入 /exit 返回。\n');
+      if(login && process.stdout.isTTY) process.stdout.write('进入 CodeBuddy 后，在 > 后输入 /login 并回车。授权成功后输入 /exit 返回。\n');
       post=await app.launchAndSync(p.id,login);
     }
     finally { ui.open(); }
     process.exitCode=post.code;
+    if(post.notice){notice=post.notice;return false;}
     notice=post.ensure ? app.describeEnsure(post.profile || p,post.ensure) : 'CLI 已退出，退出码 '+post.code;
     if(login && post.auth?.ok && !post.auth.expired && !post.auth.logoutMarker && post.ensure && !post.ensure.blockedReason){
       if(!post.ensure.error) forced=true;
@@ -226,13 +228,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
       return true;
     }
     if(login && !post.auth?.ok && post.code===0) notice='登录未完成，选中该账号按 Enter 重试';
-    if (post.ensure?.blockedReason==='uid_mismatch' && post.auth?.ok && post.profile) {
-      notice='';
-      if (await confirm('更新 '+post.profile.name+' 的绑定？',post.auth.nickname+' · UID '+app.uidHint(post.auth.uid)+' · 自动模式将同步签到')) {
-        guard();
-        notice=app.rebind(post);
-      } else notice='已保留原绑定';
-    }
+    if(post.ensure?.blockedReason==='uid_mismatch') notice='身份不符，请在账号管理中登录修复';
   }
   async function accounts() {
     const {snapshot,db,visible}=data;
@@ -345,19 +341,32 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     base={snapshot:data.snapshot,preview:app.preview};
     const checks=data.visible.map(p=>accountCheck(data,p,previous[p.id]));
     const count=checks.filter(check=>check.attention).length;
-    const summary=count ? count+' 个账号需检查' : '本地未发现冲突';
+    const route=app.preview?null:app.entryStatus?.();
+    const summary=route && !route.current?'终端入口不同，请查看详情':count ? count+' 个账号需检查' : '本地未发现冲突';
     const items=checks.map(({profile,summary,tip,attention})=>({
-      cells:[profile.name+(profile.id===data.db.active?'  ✓':''),summary],
+      cells:[profile.name+(profile.id===data.db.active?'  ✓':''),summary+(app.sessions?.count(profile.id)?' · 使用中':'')],
       tones:[null,attention?'amber':'muted'],detail:tip
     }));
+    if(!app.preview && app.onlineCheck && data.snapshot.signinMode==='auto')
+      items.push({cells:['在线核验','选择账号…'],detail:'只读查询余额接口，不刷新登录凭据'});
     const a=await choose({title:'健康检查  ·  '+summary,items,
       head:['账号  ✓ 默认','本地记录'],widths:w=>[Math.min(25,Math.floor(w*.32))],
-      hint:'Esc 返回账号    ↑↓ 浏览    Enter 技术详情'},checks.findIndex(c=>c.profile.id===data.db.active));
+      hint:'Esc 返回账号    ↑↓ 浏览    Enter 打开'},checks.findIndex(c=>c.profile.id===data.db.active));
     tab=0;
     if (!a) return;
     guard();
+    if(a.index===checks.length){
+      const i=await pick('在线核验 · 选择账号',checks.map(c=>item(c.profile.name,'Enter 向余额接口发起一次只读查询')));
+      if(i===undefined) return;
+      guard();
+      ui.show({...base,title:'在线核验',items:[],notice:'正在查询余额接口…',hint:''});
+      notice=checks[i].profile.name+' · '+app.onlineCheck(checks[i].profile.id);
+      return;
+    }
     const {profile,details}=checks[a.index];
     const lines=details.slice();
+    if(route) lines.push('当前终端入口 '+route.path, '本安装启动的会话 '+app.sessions.count(profile.id)+' 个',
+      route.current?'新会话按项目绑定或默认账号启动':'请检查 PATH 并完全退出宿主后重开，已有会话不会换号');
     lines.push('本地记录无法识别写入程序或证明客户端重连。');
     for (const x of app.activities(data)) {
       if (x.accounts.includes(data.states[profile.id]?.name)) lines.push(x.title+'  +'+x.reward);

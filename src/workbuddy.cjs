@@ -8,7 +8,21 @@ const { ACCOUNT_NAME_RE, RESERVED_ACCOUNT_NAMES, identityReason } = require('./i
 const { parseSigninLogText, evaluateWatchAlerts, computeLowBalanceState } = require('./signin-log.cjs');
 
 const BALANCE_CACHE_TTL_MS = 30_000;
-const MTIME_EPSILON_MS = 1500;
+function snapshotNeeded(auth,binding) {
+  if(!binding.exists) return true;
+  let saved;
+  try { saved=JSON.parse(fs.readFileSync(binding.credPath,'utf8')); }
+  catch { return false; }
+  if(String(saved?.account?.uid)!==auth.uid) return false;
+  const previous=Number(saved.auth?.lastRefreshTime)||0;
+  if(previous && !auth.lastRefresh) return false;
+  if(previous && auth.lastRefresh && previous!==auth.lastRefresh) return auth.lastRefresh>previous;
+  if(auth.mtimeMs<=binding.credMtimeMs) return false;
+  let current;
+  try { current=JSON.parse(fs.readFileSync(auth.path,'utf8')); }
+  catch { return false; }
+  return String(current.account?.uid)===auth.uid && current.auth?.accessToken!==saved.auth?.accessToken;
+}
 
 function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAuth }) {
   const enabled = mode !== 'off';
@@ -112,7 +126,6 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
     const reason = identityReason(p, auth, conflictWith);
     const reg = regInput || loadAutoRegistry();
     const allowBind = mode === 'auto' && options.allowBind !== false;
-    const allowUidChange = options.allowUidChange === true;
 
     if (p.hidden) {
       return { loggedIn: auth.ok, linked: false, error: null, created: false, changed: false, uid: auth.uid || '', nickname: auth.nickname || '', skipped: 'hidden' };
@@ -219,7 +232,7 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
     if (binding) {
       let changed = false;
       let error = null;
-      if (mode === 'auto' && auth.mtimeMs > binding.credMtimeMs + MTIME_EPSILON_MS) {
+      if (mode === 'auto' && auth.hasAccessToken && !auth.refreshExpired && snapshotNeeded(auth,binding)) {
         if (!allowBind) {
           return {
             loggedIn: true,
@@ -266,7 +279,7 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
       bindName = `acct-${String(p.id).replace(/[^A-Za-z0-9]/g, '').slice(0, 8)}`;
     }
     const nameCollision = reg.accounts.find(a => a.name.toLowerCase() === bindName.toLowerCase() && a.uid && a.uid !== auth.uid);
-    if (nameCollision && !allowUidChange) {
+    if (nameCollision) {
       const msg = `自动签到已有同名账号「${nameCollision.name}」（uid ${uidHint(nameCollision.uid)}），已阻止覆盖`;
       log('WARN', `Name collision blocked for profile=${p.name}: existing=${nameCollision.name}`);
       return { loggedIn: true, uid: auth.uid, nickname: auth.nickname, linked: false, name: bindName, created: false, changed: false, blockedReason: 'name_collision', error: msg };
@@ -274,8 +287,9 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
     if (!allowBind) {
       return { loggedIn: true, uid: auth.uid, nickname: auth.nickname, linked: false, name: bindName, needsSync: true, created: false, changed: false, error: null };
     }
-    const targetName = nameCollision ? nameCollision.name : bindName;
-    const r = runBind(targetName, auth.path, Boolean(nameCollision && allowUidChange));
+    const targetName = bindName;
+    if(!auth.hasAccessToken || auth.refreshExpired) return {linked:false,uid:auth.uid,error:'登录凭据不完整或已过期'};
+    const r = runBind(targetName, auth.path, false);
     if (r.ok) {
       const boundName = (r.obj && r.obj.account) || targetName;
       log('INFO', `Created signin binding for profile=${p.name} -> signin=${boundName} uid=${uidHint(auth.uid)}`);

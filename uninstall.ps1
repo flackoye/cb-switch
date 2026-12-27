@@ -21,6 +21,15 @@ try { Set-CBSwitchTasks -BinDir $binDir -Enable $false }
 catch { Write-Warning "Task cleanup failed: $($_.Exception.Message)" }
 
 # Remove bin\ from User PATH
+$pointer = Join-Path $env:LOCALAPPDATA 'CB-Switch-Entry\active.json'
+if (Test-Path -LiteralPath $pointer) {
+    try {
+        if (([IO.File]::ReadAllText($pointer) | ConvertFrom-Json).bin -ieq $binDir) {
+            Remove-Item -LiteralPath $pointer
+        }
+    } catch { Write-Warning "Could not verify CB Switch entry ownership." }
+}
+Remove-Item -LiteralPath (Join-Path $binDir '.cb-managed') -ErrorAction SilentlyContinue
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ($userPath) {
     $filtered = $userPath.Split(';') | Where-Object { $_ -and $_.TrimEnd('\') -ine $binDir }

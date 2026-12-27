@@ -77,6 +77,8 @@ function createApp(opts = {}) {
   const projectsBaseOverride = opts.projectsBase || null;
   const origHome = process.env.USERPROFILE || os.homedir();
 
+  const stability=require('./stability.cjs');
+  const sessions=stability.sessions(root,log);
   const store = createProfileStore({ root, profilesFile, log });
   const { home, profileAuthPath, readProfileAuth, collectAuthState, load, check, select, add, setHidden, bindIdentity } = store;
   const adapter = createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAuth });
@@ -180,7 +182,56 @@ function createApp(opts = {}) {
       .map(p=>({uid:authMap[p.id].uid,path:profileAuthPath(p.id)}));
   }
 
+  function cliEnvironment(dir,env={...process.env}) {
+    Object.assign(env,{USERPROFILE:dir,HOME:dir,
+      CODEBUDDY_CONFIG_DIR:path.join(dir,'.codebuddy'),
+      WORKBUDDY_CONFIG_DIR:path.join(dir,'.workbuddy')});
+    for(const key of AUTH_TOKEN_ENV_KEYS) delete env[key];
+    return env;
+  }
+
+  function isolated(id) {
+    requireConfig();
+    if(!entry || !path.isAbsolute(entry) || !fs.existsSync(entry))
+      throw Error('未找到官方 CodeBuddy CLI，请检查 codebuddyEntry');
+    return stability.loginIsolated({root,store,id,entry,env:cliEnvironment,sessions,log});
+  }
+
+  function onlineCheck(id) {
+    requireConfig();
+    const db=load();
+    const p=db.profiles.find(x=>x.id===id && !x.hidden);
+    const {authMap,conflicts}=collectAuthState(db.profiles);
+    const auth=authMap[id];
+    if(!p || !store.canBind(auth,conflicts.get(id)) || identityReason(p,auth,conflicts.get(id)))
+      return '本地身份异常或登录已过期，请先在账号管理中登录修复';
+    const result=probeAuthFile(auth.path);
+    const after=readProfileAuth(id);
+    if(after.uid!==auth.uid || after.mtimeMs!==auth.mtimeMs || after.logoutMarker)
+      return '检查期间登录状态有变化，请重新检查';
+    if(!result) return '未能检查，请确认已安装签到组件和 Python';
+    if(result.uid && String(result.uid)!==auth.uid) return '查询身份不符，请核对账号';
+    if(result.ok) return '余额接口接受了当前登录，不代表已有对话已切换';
+    if(result.status==='auth_rejected' || result.http===401)
+      return '余额接口拒绝当前登录，请在账号管理中登录修复，再新建对话';
+    return '余额查询未成功，请稍后重试，暂时无法判断登录是否有效';
+  }
+
+  function syncSnapshots() {
+    requireConfig();
+    if(mode!=='auto') return;
+    const db=load();
+    const {authMap,conflicts}=collectAuthState(db.profiles);
+    for(const p of db.profiles) {
+      if(p.hidden || !store.canBind(authMap[p.id],conflicts.get(p.id)) ||
+        identityReason(p,authMap[p.id],conflicts.get(p.id))) continue;
+      const result=ensureAutoSignin(p,authMap[p.id],null,loadAutoRegistry(),{allowBind:true});
+      if(result.error) log('WARN','签到同步未完成 profile='+p.id);
+    }
+  }
+
   function status(force, cachedOnly) {
+    if(force && !cachedOnly) syncSnapshots();
     requireConfig();
     const balances = getBalances(force, cachedOnly,()=>{
       const before=load();
@@ -248,7 +299,7 @@ function createApp(opts = {}) {
     }
   }
 
-  function run(db, args, repair = false, standalone = true) {
+  function run(db, args, standalone = true) {
     check(db.active);
     requireConfig();
     if (!entry || !path.isAbsolute(entry) || !fs.existsSync(entry)) {
@@ -257,7 +308,9 @@ function createApp(opts = {}) {
     const quick = isQuickInfoArgs(args);
     const nonInteractive = isNonInteractiveArgs(args);
 
-    if (!quick && !repair) {
+    if (!quick) {
+      sessions.enter(db.active,false);
+      log('INFO','CLI 启动 profile='+db.active+' pid='+process.pid);
       const activeProfile = db.profiles.find(p => p.id === db.active);
       if (activeProfile) {
         const { authMap, conflicts } = collectAuthState(db.profiles);
@@ -313,10 +366,7 @@ function createApp(opts = {}) {
       const ws = path.join(root, 'workspace');
       if (fs.existsSync(ws)) process.chdir(ws);
     }
-    for (const key of AUTH_TOKEN_ENV_KEYS) delete env[key];
-    env.USERPROFILE = env.HOME = dir;
-    env.CODEBUDDY_CONFIG_DIR = path.join(dir, '.codebuddy');
-    env.WORKBUDDY_CONFIG_DIR = path.join(dir, '.workbuddy');
+    cliEnvironment(dir,env);
     process.argv = [process.execPath, entry, ...args];
     require(entry);
   }
@@ -335,11 +385,22 @@ function createApp(opts = {}) {
 
   async function launchAndSync(id, loginFlow) {
     fs.mkdirSync(path.join(root, 'workspace'), { recursive: true });
-    const startAuth = readProfileAuth(id);
+    if(loginFlow) {
+      try {
+        if(!isolated(id)) return {code:0,notice:'登录已取消，原账号未变'};
+        const fresh=load();
+        const profile=fresh.profiles.find(x=>x.id===id && !x.hidden);
+        if(!profile) return {code:1,notice:'账号已隐藏或移除'};
+        const {authMap,conflicts}=collectAuthState(fresh.profiles);
+        const auth=authMap[id];
+        const ensure=ensureAutoSignin(profile,auth,conflicts.get(id),loadAutoRegistry(),{allowBind:true});
+        return {code:0,profile,auth,ensure};
+      } catch(e) {return {code:1,notice:e.message};}
+    }
+    const startAuth=readProfileAuth(id);
     const startMtime = startAuth.ok ? startAuth.mtimeMs : 0;
-    const child = cp.spawn(process.execPath, [__filename, loginFlow ? 'repair' : 'selected', id, ...(loginFlow ? ['/login'] : [])], {
-      stdio: 'inherit',
-      cwd: path.join(root, 'workspace'),
+    const child = cp.spawn(process.execPath, [__filename,'selected',id], {
+      stdio:'inherit',cwd:path.join(root,'workspace')
     });
 
     let lastMtime = startMtime;
@@ -474,22 +535,10 @@ function createApp(opts = {}) {
     emit(`运行日志：${logFile}`);
   }
 
-  function rebind(post) {
-    const { id, boundUid } = post.profile;
-    bindIdentity(id, post.auth.uid, boundUid);
-    const fresh = load();
-    const p = fresh.profiles.find(x => x.id === id);
-    const { authMap, conflicts } = collectAuthState(fresh.profiles);
-    if (!p || !authMap[id].ok || authMap[id].uid !== post.auth.uid || conflicts.has(id))
-      throw Error('账号已变化，请重试');
-    const result = ensureAutoSignin(p, authMap[id], null, loadAutoRegistry(), {allowBind:true, allowUidChange:true});
-    return describeEnsure(p, result);
-  }
-
   function terminalContext() {
     const plain = makeColors(false);
     return {
-      preview:false, store, menuData, doctor, launchAndSync, rebind, describeEnsure, uidHint,
+      preview:false, onlineCheck, store, menuData, doctor, launchAndSync, sessions, entryStatus:()=>stability.entryStatus(binDir), describeEnsure, uidHint,
       prefs:preferences(fileCfg),
       health:row => formatHealthTag(row, plain),
       signin:row => formatSigninTag(row, plain),
@@ -692,18 +741,12 @@ function createApp(opts = {}) {
     if (launch) {
       console.log('提示：首次登录或切换登录身份，请在 CLI 内输入 /login。');
       const post = await launchAndSync(db.active, launchLogin);
+      if(post.notice) console.log(post.notice);
       if (post.ensure) {
         console.log('\n' + describeEnsure(post.profile || db.profiles.find(p => p.id === db.active), post.ensure));
         if (post.ensure.blockedReason === 'duplicate_uid') {
           console.log(c.red('请勿让两个配置共享同一账号，建议重启并改用无痕窗口重新 /login 为正确账号。'));
-        } else if (post.ensure.blockedReason === 'uid_mismatch' && post.profile && post.auth && post.auth.ok) {
-          const okUpdate = await yes(`检测到「${post.profile.name}」登录成了新账号「${post.auth.nickname}」（uid ${uidHint(post.auth.uid)}），是否更新绑定（自动模式将同步签到）？[y/N] `);
-          if (okUpdate) {
-            console.log(rebind(post));
-          } else {
-            console.log(c.yellow('已保留原绑定。下次请用正确账号重新 /login。'));
-          }
-        }
+        } else if(post.ensure.blockedReason==='uid_mismatch') console.log('身份不符，请使用登录修复');
       }
       process.exitCode = post.code;
     }
@@ -721,7 +764,7 @@ function createApp(opts = {}) {
     balanceCacheFile,
     home,
     profileAuthPath,
-    load,
+    load, isolated, syncSnapshots,
     status,
     doctor,
     enabled,
@@ -750,7 +793,7 @@ function createApp(opts = {}) {
   };
 }
 
-if (require.main === module) {
+function main() {
   const app = createApp();
   const cmd = process.argv[2];
   if (cmd === 'menu') {
@@ -759,6 +802,8 @@ if (require.main === module) {
       console.error(e.message || String(e));
       process.exitCode = 1;
     });
+  } else if(cmd==='sync-snapshots') {
+    try { app.syncSnapshots(); } catch(e){ app.log('ERROR',e.message);process.exitCode=1; }
   } else if (cmd === 'doctor') {
     const report = app.doctor();
     process.stdout.write(JSON.stringify(report));
@@ -809,16 +854,31 @@ if (require.main === module) {
       if (cmd === 'selected' && db.active !== process.argv[3]) {
         throw Error('默认账号已变化，请重新选择');
       }
-      app.run(db, process.argv.slice(['selected','repair'].includes(cmd) ? 4 : 3), cmd === 'repair', cmd==='run');
+      // A running pre-fix parent can still pass /login as an initial chat prompt.
+      const args = process.argv.slice(['selected','repair'].includes(cmd) ? 4 : 3);
+      if (cmd === 'repair' && args.length === 1 && args[0] === '/login') args.pop();
+      if(cmd==='repair' && !args.length) app.isolated(db.active);
+      else app.run(db, args, cmd==='run');
     } catch (e) {
       app.log('ERROR', `run fatal: ${e && e.stack ? e.stack : e}`);
       console.error(e.message || String(e));
       process.exitCode = 1;
     }
   }
+}
+
+if(require.main===module) {
+  try {
+    const bin=process.argv[2]==='run'?require('./stability.cjs').managedBin(__dirname):__dirname;
+    if(bin.toLowerCase()===__dirname.toLowerCase()) main();
+    else {
+      process.argv[1]=path.join(bin,'buddy.cjs');
+      require(process.argv[1]).main();
+    }
+  } catch(e) {console.error(e.message);process.exitCode=1;}
 } else {
   module.exports = {
-    createApp,
+    main, createApp,
     PROFILE_ID_RE,
     ACCOUNT_NAME_RE,
     validateProfileId,

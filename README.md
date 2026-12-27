@@ -22,13 +22,13 @@
 ## 一键安装
 
 ### 方式一：单文件安装向导（推荐，双击全自动）
-前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.3.4.exe`**，双击按向导勾选即可自动完成：
+前往 [Releases](https://github.com/flackoye/cb-switch/releases/latest) 下载 **`CB-Switch-Setup-v1.4.0.exe`**，双击按向导勾选即可自动完成：
 - 安装预编译 `cb_tray.exe` 与 CLI 脚本到 `%LOCALAPPDATA%\CBSwitch`（无需管理员权限）
 - 初始化 `profiles.json`、配置用户 `PATH`、创建桌面/开始菜单快捷方式、开启托盘自启
 - **新装默认勾选自动签到**，可在安装时取消。安装包内含 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin) 固定版本 `850f247`，验证 SHA-256，保留 MIT 许可证并配置定时签到与掉线告警
 
 ### 方式二：绿色版 `.zip` / 源码安装
-- 绿色版：下载 `cb-switch-v1.3.4-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
+- 绿色版：下载 `cb-switch-v1.4.0-win-x64.zip` → 解压 → 双击 `install.cmd`。首次安装默认开启签到，仅需切号可运行 `.\install.ps1 -SigninMode off`
 - 源码版：
 ```powershell
 git clone https://github.com/flackoye/cb-switch.git
@@ -42,9 +42,16 @@ cd cb-switch
 ## 首次接入 Orca
 
 1. 退出旧托盘和 Orca，安装时勾选「让终端和 Orca 通过 CB Switch 启动 CodeBuddy」。换目录重装时可勾选「将已选的桌面快捷方式和开机自启指向新版」，接管已选的桌面和自启入口。旧目录中的账号不会复制或删除。
-2. 打开新版终端，选中未登录账号按 Enter，或从账号管理添加账号、输入备注。按官方 CLI 提示登录（若未自动弹出，在 CLI 输入 `/login`），完成后退出 CLI。新账号验证通过后自动设为默认并刷新积分。
+2. 打开新版终端，选中未登录账号按 Enter，或从账号管理添加账号、输入备注。在 CodeBuddy 输入框中输入 `/login` 并回车，完成授权后输入 `/exit` 返回。新账号验证通过后自动设为默认并刷新积分。
 3. 新开终端运行 `where.exe codebuddy`，首项应为新目录下的 `bin\codebuddy.cmd`。若有其他全局 CLI 排在前面，请先解决路径冲突。完全重启 Orca，使用默认 CodeBuddy 命令新建对话。若配置过固定路径，请改为新入口。
 4. 后续切号前先关闭旧 CodeBuddy 会话，切换后新建对话。旧进程仍使用原账号。项目绑定优先于默认账号。
+
+## v1.4.0 登录与排查
+
+- 请从「账号管理 → 登录修复」重新授权。CB Switch 在临时目录核对身份，扫错账号或取消时保留原登录。直接在已运行的官方 CLI 中输入 `/login` 不经过这层保护。
+- 「设置 → 健康检查」显示本安装记录的会话和终端入口。自动签到模式可选择「在线核验」，只查询所选账号的余额接口，无法验证已有 Orca 对话。
+- 两套安装均从 v1.4.0 起勾选终端入口时，旧命令会把新请求转给最后登记的安装。旧版、固定指向官方 CLI 的路径和已运行的会话不受接管。
+- 自动模式在强制刷新和定时签到前核对本地快照，按刷新时间优先保留较新凭据。只读和关闭模式不写签到快照。
 
 ## 更新
 

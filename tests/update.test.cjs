@@ -18,7 +18,7 @@ function fixture(t){
 }
 test('stable numeric versions, trusted URL, digest, daily cache and opt-out',async t=>{
   const {bin}=fixture(t),local=require(path.join(bin,'update.cjs'));
-  const tag='v1.3.10', name='CB-Switch-Setup-'+tag+'.exe';
+  const tag='v1.4.10', name='CB-Switch-Setup-'+tag+'.exe';
   const bytes=Buffer.from('test');
   const a={state:'uploaded',name,browser_download_url:'https://github.com/flackoye/cb-switch/releases/download/'+tag+'/'+name,
     size:4,digest:'sha256:'+crypto.createHash('sha256').update(bytes).digest('hex')};
@@ -83,17 +83,17 @@ for(const fail of [false,true]) test('update handoff with simulated installer: '
   const preload=path.join(root,'mock.cjs');
   fs.writeFileSync(preload,[
     "const cp=require('node:child_process'),fs=require('node:fs'),assert=require('node:assert/strict');",
-    "const name='CB-Switch-Setup-v1.3.10.exe',url='https://github.com/flackoye/cb-switch/releases/download/v1.3.10/'+name;",
+    "const name='CB-Switch-Setup-v1.4.10.exe',url='https://github.com/flackoye/cb-switch/releases/download/v1.4.10/'+name;",
     "const bytes=Buffer.from('fake setup'),digest='sha256:'+require('node:crypto').createHash('sha256').update(bytes).digest('hex');",
-    "global.fetch=async x=>x===url?{ok:true,url,body:[bytes]}:{ok:true,json:async()=>({tag_name:'v1.3.10',assets:[{name,browser_download_url:url,size:bytes.length,digest,state:'uploaded'}]})};",
+    "global.fetch=async x=>x===url?{ok:true,url,body:[bytes]}:{ok:true,json:async()=>({tag_name:'v1.4.10',assets:[{name,browser_download_url:url,size:bytes.length,digest,state:'uploaded'}]})};",
     "process.kill=(pid,sig)=>{assert.equal(sig,0);throw Object.assign(Error(),{code:'ESRCH'})};",
     "const real=cp.spawnSync;",
     "cp.spawnSync=(file,args,opts)=>{if(file===process.execPath)return real(file,args,opts);",
     "assert.deepEqual(fs.readFileSync(file),bytes);assert.ok(args.includes('/DIR='+__dirname));assert.ok(args.includes('/CBUPDATE=1'));",
-    "fs.writeFileSync('cb_tray.exe','new');fs.writeFileSync('update.cjs',\"module.exports={version:'1.3.10'}\");return {status:"+Number(fail)+"};};",
+    "fs.writeFileSync('cb_tray.exe','new');fs.writeFileSync('update.cjs',\"module.exports={version:'1.4.10'}\");return {status:"+Number(fail)+"};};",
     "cp.spawn=file=>({unref(){fs.writeFileSync('restarted',fs.readFileSync(file))}});"
   ].join('\n'));
-  const output=cp.execFileSync(process.execPath,['-r',preload,'update.cjs','install','v1.3.10','123'],{cwd:bin,encoding:'utf8',timeout:8000});
+  const output=cp.execFileSync(process.execPath,['-r',preload,'update.cjs','install','v1.4.10','123'],{cwd:bin,encoding:'utf8',timeout:8000});
   assert.match(output,/PROGRESS 100\nREADY/);
   assert.equal(fs.readFileSync(path.join(bin,'restarted'),'utf8'),fail?'old':'new');
   assert.equal(fs.readFileSync(path.join(root,'profiles.json'),'utf8'),'keep');

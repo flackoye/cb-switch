@@ -30,6 +30,11 @@ def main():
         folder = os.environ.get('CB_AUTO_SIGNIN_DIR') or cfg.get('autoSigninDir')
         if not folder:
             return 1
+        sync = subprocess.run([find_node(cfg), str(base / 'buddy.cjs'), 'sync-snapshots'],
+                              stdin=subprocess.DEVNULL, timeout=120,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if sync.returncode:
+            return sync.returncode
         script = Path(folder).resolve() / 'signin.py'
         return subprocess.run([sys.executable, str(script), action], cwd=script.parent,
                               timeout=540, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).returncode

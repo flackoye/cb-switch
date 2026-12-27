@@ -11,7 +11,7 @@ function createProfileStore({ root, profilesFile, log }) {
   const home = id => path.join(root, id);
   const profileAuthPath = id => path.join(home(id), ...AUTH_RELATIVE);
 
-  function readProfileAuth(id) {
+  function readProfileAuth(id,parsed) {
     const p = profileAuthPath(id);
     const logoutPath = `${p}.logged-out`;
     const logoutMarker = fs.existsSync(logoutPath);
@@ -24,7 +24,7 @@ function createProfileStore({ root, profilesFile, log }) {
     }
     try {
       const st = fs.statSync(p);
-      const d = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const d = parsed ?? JSON.parse(fs.readFileSync(p, 'utf8'));
       const acc = d.account || {};
       const a = d.auth || {};
       if (!acc.uid) {
@@ -96,22 +96,27 @@ function createProfileStore({ root, profilesFile, log }) {
     }
   }
 
-  function mutate(change) {
+  function mutate(change,rollback) {
     return withLock(profilesFile, log, () => {
       const db = load();
       const previous = JSON.stringify(db);
-      change(db);
-      if (JSON.stringify(db) !== previous) {
-        db.revision = (db.revision || 0) + 1;
-        atomicWriteJson(profilesFile + '.bak', JSON.parse(previous));
-        atomicWriteJson(profilesFile, db);
+      try {
+        change(db);
+        if (JSON.stringify(db) !== previous) {
+          db.revision = (db.revision || 0) + 1;
+          atomicWriteJson(profilesFile + '.bak', JSON.parse(previous));
+          atomicWriteJson(profilesFile, db);
+        }
+        return db;
+      } catch(e) {
+        rollback?.();
+        throw e;
       }
-      return db;
     });
   }
 
   function select(id) {
-    return mutate(db => {
+    const updated=mutate(db => {
       const p = db.profiles.find(x => x.id === id && !x.hidden);
       if (!p) throw Error('账号不存在或已隐藏');
       check(id);
@@ -119,6 +124,8 @@ function createProfileStore({ root, profilesFile, log }) {
       assertIdentity(p, authMap[id], conflicts.get(id));
       db.active = id;
     });
+    log('INFO','切换默认账号 profile='+id);
+    return updated;
   }
 
   function setHidden(id, hidden) {
@@ -127,6 +134,50 @@ function createProfileStore({ root, profilesFile, log }) {
       if (!p || db.active === id) throw Error('账号不存在或已是当前账号');
       p.hidden = hidden;
     });
+  }
+
+  // Keep the old file in memory only. Never publish an unchecked browser login.
+  function prepareLogin(id) {
+    const target=profileAuthPath(id);
+    const original=load().profiles.find(x=>x.id===id && !x.hidden);
+    if(!original) throw Error('账号不可用');
+    const snapshot=()=>[target,target+'.logged-out'].map(file=>{
+      try { return fs.readFileSync(file,'base64'); }
+      catch(e){ if(e.code!=='ENOENT') throw e; return null; }
+    });
+    const before=snapshot();
+    return tempId=>{
+      let payload;
+      try { payload=JSON.parse(fs.readFileSync(profileAuthPath(tempId),'utf8')); }
+      catch { throw Error('无法读取新登录，原账号未变'); }
+      const staged=readProfileAuth(tempId,payload);
+      if(!payload || !canBind(staged)) throw Error('新登录无效或已过期，未更新账号');
+      let replaced=false;
+      mutate(db=>{
+          check(id);
+          const p=db.profiles.find(x=>x.id===id && !x.hidden);
+          if(!p || p.boundUid!==original.boundUid || p.name!==original.name ||
+             snapshot().some((v,i)=>v!==before[i])) throw Error('登录期间账号已变化，未覆盖，请重试');
+          const {authMap}=collectAuthState(db.profiles);
+          const owner=db.profiles.find(x=>x.id!==id &&
+            (x.boundUid===staged.uid || authMap[x.id].uid===staged.uid));
+          if(owner) throw Error('扫码账号已属于「'+owner.name+'」，原登录已保留');
+          const expected=p.boundUid || authMap[id].uid;
+          if(expected && expected!==staged.uid) throw Error('与原账号不符，已保留原登录。换账号请使用「添加账号」');
+          fs.mkdirSync(path.dirname(target),{recursive:true});
+          atomicWriteJson(target,payload);
+          replaced=true;
+          if(before[1]!==null) fs.unlinkSync(target+'.logged-out');
+          p.boundUid=staged.uid;
+          delete p.firstLoginPending;
+      },()=>{
+        if(replaced) {
+          if(before[0]===null) fs.rmSync(target,{force:true});
+          else fs.writeFileSync(target,Buffer.from(before[0],'base64'));
+          if(before[1]!==null) fs.writeFileSync(target+'.logged-out',Buffer.from(before[1],'base64'));
+        }
+      });
+    };
   }
 
   function canBind(auth, conflict) {
@@ -229,7 +280,7 @@ function createProfileStore({ root, profilesFile, log }) {
     return { authMap, conflicts };
   }
 
-  return { home, profileAuthPath, readProfileAuth, collectAuthState, load, check, select, add, setHidden, bindIdentity, canBind, captureFirst, rename, move, mapProject };
+  return { prepareLogin, home, profileAuthPath, readProfileAuth, collectAuthState, load, check, select, add, setHidden, bindIdentity, canBind, captureFirst, rename, move, mapProject };
 }
 
 module.exports = { createProfileStore };

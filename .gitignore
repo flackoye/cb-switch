@@ -6,6 +6,9 @@ backups/
 dist/
 Output/
 workspace/
+.sessions/
+.login-*/
+.cb-managed
 id-*/
 __pycache__/
 *.pyc

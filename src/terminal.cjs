@@ -215,7 +215,7 @@ async function start(factory, [direct,id]=[], ui=screen(process.stdin,process.st
     ui.close();
     let post;
     try {
-      if(login && process.stdout.isTTY) process.stdout.write('进入 CodeBuddy 后，在 > 后输入 /login 并回车。授权成功后输入 /exit 返回。\n');
+      if(login && process.stdout.isTTY) process.stdout.write('在 CodeBuddy 中输入 /login。首次有效授权会自动核对并保存，输入 /exit 返回。\n');
       post=await app.launchAndSync(p.id,login);
     }
     finally { ui.open(); }

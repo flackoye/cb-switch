@@ -36,7 +36,7 @@ function sessions(root,log) {
   return {enter,count:id=>list(id).length};
 }
 
-function loginIsolated({root,store,id,entry,env,sessions,log}) {
+async function loginIsolated({root,store,id,entry,env,sessions,log}) {
   store.check(id);
   const release=sessions.enter(id,true);
   let dir;
@@ -48,15 +48,40 @@ function loginIsolated({root,store,id,entry,env,sessions,log}) {
     isolated.LOCALAPPDATA=path.join(dir,'AppData','Local');
     isolated.APPDATA=path.join(dir,'AppData','Roaming');
     for(const d of [isolated.LOCALAPPDATA,isolated.APPDATA]) fs.mkdirSync(d,{recursive:true});
-    const result=cp.spawnSync(process.execPath,[entry],{
+    const tempId=path.basename(dir);
+    let saved=false, failure;
+    // One authorization per login window. A partial write is not a failed login.
+    function capture(final=false) {
+      if(saved || failure) return;
+      try {
+        saved=commit(tempId,final);
+      } catch(e) {
+        failure=e;
+      }
+      if(saved || failure) clearInterval(timer);
+      if(saved) log('INFO','隔离登录已核对并保存 profile='+id);
+    }
+    const child=cp.spawn(process.execPath,[entry],{
       env:isolated,cwd:dir,stdio:'inherit'
     });
-    if(result.error || result.status!==0) throw Error('登录程序异常退出，未更新账号');
-    const tempId=path.basename(dir);
-    if(!store.readProfileAuth(tempId).exists) return false;
-    commit(tempId);
-    log('INFO','隔离登录已核对并保存 profile='+id);
-    return true;
+    // Windows may signal console closure before the next polling tick.
+    const onClose=()=>capture();
+    if(process.platform==='win32') process.once('SIGHUP',onClose);
+    const timer=setInterval(capture,150);
+    let code;
+    try {
+      code=await new Promise((resolve,reject)=>{
+        child.once('error',reject);
+        child.once('close',resolve);
+      });
+    } finally {
+      clearInterval(timer);
+      if(process.platform==='win32') process.off('SIGHUP',onClose);
+    }
+    capture(true);
+    if(failure) throw failure;
+    if(!saved && code!==0) throw Error('登录程序异常退出，未更新账号');
+    return saved;
   } catch(e) {
     log('WARN','隔离登录未完成 profile='+id);
     throw e;

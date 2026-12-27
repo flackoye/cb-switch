@@ -452,6 +452,76 @@ test('repair does not send /login as a model prompt even with an older parent',t
   assert.deepEqual(JSON.parse(run(['repair','a','--acp']).stdout),['--acp']);
 });
 
+test('isolated login saves while CLI is open, tolerates partial writes and abnormal exit',async t=>{
+  const {app,env,base,root}=fixture(t);
+  const file=app.profileAuthPath('a');
+  const marker=path.join(base,'observed');
+  fs.writeFileSync(env.CB_CODEBUDDY_ENTRY,`
+    const fs=require('fs'),path=require('path');
+    const file=path.join(process.env.HOME,${JSON.stringify(path.relative(app.home('a'),file))});
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    fs.writeFileSync(file,'{');
+    setTimeout(()=>fs.writeFileSync(file,JSON.stringify({
+      account:{uid:'first'},auth:{accessToken:'test'}
+    })),350);
+    setInterval(()=>{
+      if(fs.existsSync(${JSON.stringify(file)}) &&
+         JSON.parse(fs.readFileSync(${JSON.stringify(app.profilesFile)})).profiles[0].boundUid==='first'){
+        fs.writeFileSync(${JSON.stringify(marker)},'seen');
+        process.exit(17);
+      }
+    },40);
+    setTimeout(()=>process.exit(18),4000);
+  `);
+  const result=await app.terminalContext().launchAndSync('a',true);
+  assert.ok(fs.existsSync(marker),'binding must be visible before CLI closes');
+  assert.equal(result.auth.uid,'first');
+  assert.equal(app.load().revision,1);
+  assert.ok(!fs.readdirSync(root).some(x=>x.startsWith('.login-')));
+  fs.writeFileSync(env.CB_CODEBUDDY_ENTRY,'process.exit(17)');
+  assert.match((await app.terminalContext().launchAndSync('a',true)).notice,/异常退出/);
+  assert.equal(app.readProfileAuth('a').uid,'first');
+});
+
+test('repair survives termination of the parent before the CLI returns',async t=>{
+  const {app,bin,base,env,login}=fixture(t,{signinMode:'off'});
+  login('a','original');
+  app.bindIdentity('a','original',undefined);
+  const file=app.profileAuthPath('a');
+  fs.writeFileSync(env.CB_CODEBUDDY_ENTRY,`
+    const fs=require('fs'),path=require('path');
+    const file=path.join(process.env.HOME,${JSON.stringify(path.relative(app.home('a'),file))});
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    fs.writeFileSync(file,JSON.stringify({account:{uid:'original'},auth:{accessToken:'replacement'}}));
+    // Inherit the simulated console. Exit if the test closes its input.
+    process.stdin.resume();
+    process.stdin.on('end',()=>process.exit(0));
+    setTimeout(()=>process.exit(19),10000);
+  `);
+  const repair=cp.spawn(process.execPath,[path.join(bin,'buddy.cjs'),'repair','a'],
+    {cwd:base,env,stdio:['pipe','inherit','inherit']});
+  const exited=require('node:events').once(repair,'exit');
+  const saved=()=>JSON.parse(fs.readFileSync(file,'utf8')).auth.accessToken==='replacement';
+  try {
+    const deadline=Date.now()+5000;
+    while(!saved()){
+      assert.ok(Date.now()<deadline,'credentials must be committed while CLI is open');
+      await new Promise(resolve=>setTimeout(resolve,40));
+    }
+    assert.equal(repair.exitCode,null);
+    assert.equal(repair.signalCode,null);
+  } finally {
+    const killed=repair.kill('SIGKILL');
+    repair.stdin.end();
+    await exited;
+    assert.ok(killed,'repair must still be running when interrupted');
+  }
+  assert.ok(saved());
+  assert.equal(app.load().profiles[0].boundUid,'original');
+  assert.equal(app.terminalContext().sessions.count('a'),0);
+  assert.ok(!fs.readFileSync(app.logFile,'utf8').includes('replacement'));
+});
+
 test('isolated login preserves the original on cancellation, wrong UID, hidden owner and concurrent changes',async t=>{
   const {app,env,root,login,write}=fixture(t);
   const ctx=app.terminalContext();

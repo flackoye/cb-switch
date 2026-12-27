@@ -155,12 +155,18 @@ function createProfileStore({ root, profilesFile, log }) {
       catch(e){ if(e.code!=='ENOENT') throw e; return null; }
     });
     const before=snapshot();
-    return tempId=>{
+    return (tempId,final=true)=>{
       let payload;
       try { payload=JSON.parse(fs.readFileSync(profileAuthPath(tempId),'utf8')); }
-      catch { throw Error('无法读取新登录，原账号未变'); }
-      const staged=readProfileAuth(tempId,payload);
-      if(!payload || !canBind(staged)) throw Error('新登录无效或已过期，未更新账号');
+      catch(e) {
+        if(e.code==='ENOENT' || (!final && (e instanceof SyntaxError || ['EPERM','EACCES','EBUSY'].includes(e.code)))) return false;
+        throw Error('无法读取新登录，原账号未变');
+      }
+      const staged=payload && readProfileAuth(tempId,payload);
+      if(!canBind(staged)) {
+        if(!final) return false;
+        throw Error('新登录无效或已过期，未更新账号');
+      }
       let replaced=false;
       mutate(db=>{
           check(id);
@@ -186,6 +192,7 @@ function createProfileStore({ root, profilesFile, log }) {
           if(before[1]!==null) fs.writeFileSync(target+'.logged-out',Buffer.from(before[1],'base64'));
         }
       });
+      return true;
     };
   }
 

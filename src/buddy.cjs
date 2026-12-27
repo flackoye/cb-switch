@@ -393,7 +393,7 @@ function createApp(opts = {}) {
     fs.mkdirSync(path.join(root, 'workspace'), { recursive: true });
     if(loginFlow) {
       try {
-        if(!isolated(id)) return {code:0,notice:'登录已取消，原账号未变'};
+        if(!await isolated(id)) return {code:0,notice:'登录已取消，原账号未变'};
         const fresh=load();
         const profile=fresh.profiles.find(x=>x.id===id && !x.hidden);
         if(!profile) return {code:1,notice:'账号已隐藏或移除'};
@@ -863,7 +863,10 @@ function main() {
       // A running pre-fix parent can still pass /login as an initial chat prompt.
       const args = process.argv.slice(['selected','repair'].includes(cmd) ? 4 : 3);
       if (cmd === 'repair' && args.length === 1 && args[0] === '/login') args.pop();
-      if(cmd==='repair' && !args.length) app.isolated(db.active);
+      if(cmd==='repair' && !args.length) app.isolated(db.active).catch(e=>{
+        console.error(e.message);
+        process.exitCode=1;
+      });
       else app.run(db, args, cmd==='run');
     } catch (e) {
       app.log('ERROR', `run fatal: ${e && e.stack ? e.stack : e}`);

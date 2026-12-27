@@ -25,6 +25,28 @@ function fixture(keys) {
   return {app,writes,views,run:(args=[])=>start(()=>app,args,ui)};
 }
 
+test('check-in dots match the Chinese status without tinting a valid balance red',async()=>{
+  const {signin}=require('../src/buddy.cjs').createApp({config:{signinMode:'read'}}).terminalContext();
+  for(const [state,tone,label] of [
+    [{todaySigned:true,streakDays:12},'green','● 今日已签 · 连签 12 天'],
+    [{todaySigned:true,signinPending:true},'amber','● 今日已签 · 凭据已更新，等待复检'],
+    [{signinPending:true},'amber','● 今日未签 · 凭据已更新，等待复检'],
+    [{signinError:true,signinResult:'AUTH_REJECTED',severity:'error'},'red','● 今日未签 · 签到认证被拒'],
+    [{blockedReason:'expired'},'red','● 登录失效 · 请重新登录']
+  ]){
+    const f=fixture(['escape']);
+    const data=f.app.menuData();
+    Object.assign(data.snapshot.profiles[0],{signinEnabled:true,balanceOk:true},state);
+    f.app.menuData=()=>data;
+    f.app.signin=signin;
+    await f.run();
+    const row=f.views[0].items[0];
+    assert.equal(row.cells[2],label);
+    assert.equal(row.tones[2],tone);
+    if(!state.blockedReason) assert.equal(row.tones[1],'green');
+  }
+});
+
 test('navigation and cancelled drafts never write, current check stays on the saved row',async()=>{
   const f=fixture(['down','tab','right','down','left','tab','escape']);
   await f.run();

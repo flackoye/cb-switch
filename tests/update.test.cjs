@@ -8,7 +8,8 @@ const os=require('node:os');
 const crypto=require('node:crypto');
 const u=require('../src/update.cjs');
 function fixture(t){
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'cb upgrade '));
+  // where.exe expands 8.3 paths such as RUNNER~1 to their long names.
+  const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'cb upgrade ')));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:3}));
   const bin=path.join(root,'bin');
   fs.mkdirSync(bin);

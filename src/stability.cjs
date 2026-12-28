@@ -36,6 +36,13 @@ function sessions(root,log) {
   return {enter,count:id=>list(id).length};
 }
 
+const {AUTH_RELATIVE}=require('./migration.cjs');
+
+function containsLogin(dir) {
+  try { fs.lstatSync(path.join(dir,...AUTH_RELATIVE)); return true; }
+  catch(e) { return e.code!=='ENOENT'; }
+}
+
 const LOGIN_DIR_RE=/^\.login-[A-Za-z0-9]{6,}$/;
 const LOGIN_OWNER_FILE='.cb-owner';
 const DEFAULT_STALE_LOGIN_MS=24*60*60*1000;
@@ -100,7 +107,7 @@ function cleanupStaleLoginDirs(root,log=()=>{},options={}) {
       } catch {}
       canRemove=nowMs-newestMs>=staleMs;
     }
-    if(!canRemove) continue;
+    if(!canRemove || containsLogin(target)) continue;
     try {
       fs.rmSync(target,{recursive:true,force:true,maxRetries:3,retryDelay:50});
       removed.push(name);
@@ -114,7 +121,7 @@ function cleanupStaleLoginDirs(root,log=()=>{},options={}) {
 async function loginIsolated({root,store,id,entry,env,sessions,log,onFeedback}) {
   store.check(id);
   const release=sessions.enter(id,true);
-  let dir;
+  let dir, preserve=false;
   const feedback=typeof onFeedback==='function'
     ? onFeedback
     : msg=>{ try { process.stderr.write(msg); } catch {} };
@@ -151,6 +158,7 @@ async function loginIsolated({root,store,id,entry,env,sessions,log,onFeedback}) 
         }
       } catch(e) {
         if(saved) {
+          if(final) preserve=true;
           log('WARN','隔离登录保存后同步刷新失败 profile='+id+' '+(e.code||e.message));
           return;
         }
@@ -209,11 +217,15 @@ async function loginIsolated({root,store,id,entry,env,sessions,log,onFeedback}) 
     if(!saved && code!==0) throw Error('登录程序异常退出，未更新账号');
     return saved;
   } catch(e) {
+    // Keep the only copy after I/O or lock failures. Never import orphan files automatically.
+    preserve = !['CB_LOGIN_INVALID','CB_LOGIN_UID_MISMATCH','CB_LOGIN_CONFLICT'].includes(e.code);
     log('WARN','隔离登录未完成 profile='+id);
     throw e;
   } finally {
     release();
-    if(dir) {
+    if(dir && preserve && containsLogin(dir)) {
+      log('WARN','登录未写入，已保留临时目录 '+path.basename(dir));
+    } else if(dir) {
       try { fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:50}); }
       catch(e){log('WARN','临时登录目录清理失败 '+dir+' '+e.code);}
     }

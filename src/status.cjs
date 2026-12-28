@@ -31,7 +31,14 @@ function isCredentialNewerThan(auth, expectedUid, eventTimeMs, blockedReason = '
   );
 }
 
-function isCredentialRejected(auth, rejection) {
+function activeCliRejection(summary) {
+  if (!summary?.latestRejection || summary.activeRejection === false) return null;
+  return summary.latestRejection;
+}
+
+function isCredentialRejected(auth, rejection, cliSummary) {
+  if (rejection?.source === 'cli_log' &&
+      cliSummary?.latestRefreshOk?.tsMs >= rejection.rejectedAtMs) return false;
   if (!auth || !auth.ok || !rejection) return false;
   if (rejection.fingerprint && auth.fingerprint && rejection.fingerprint === auth.fingerprint) return true;
   if (rejection.source === 'cli_log' || !rejection.fingerprint) {
@@ -87,7 +94,7 @@ function summarize(db, authMap, conflicts, states, balances, signin, mode, cfg, 
       bal = { ok: true, remaining: info.remainingCredits, sampledAt: info.creditsTsMs };
     }
     const rejected = info?.result === 'AUTH_REJECTED' || Number(info?.http) === 401;
-    const cliLatestReject = cliAuth?.latestRejection || null;
+    const cliLatestReject = activeCliRejection(cliAuth);
     const cliRejectActive = Boolean(
       cliLatestReject &&
       !blockedReason &&
@@ -103,7 +110,7 @@ function summarize(db, authMap, conflicts, states, balances, signin, mode, cfg, 
       if (cliRejectActive && cliLatestReject.tsMs > balSampledAt) {
         candidates.push({ tsMs: cliLatestReject.tsMs, error: '官方 CLI 日志出现较新的 401，请重新登录' });
       }
-      if (storedRejection && storedRejection.rejectedAtMs > balSampledAt && isCredentialRejected(auth, storedRejection)) {
+      if (storedRejection && storedRejection.rejectedAtMs > balSampledAt && isCredentialRejected(auth, storedRejection, cliAuth)) {
         candidates.push({ tsMs: storedRejection.rejectedAtMs, error: '当前凭据已被拒绝 (401)，请重新登录' });
       }
       if (candidates.length) {
@@ -161,7 +168,7 @@ module.exports = {
   CREDENTIAL_CLOCK_SKEW_MS,
   balanceStaleThresholdMs,
   isCredentialNewerThan,
-  isCredentialRejected,
+  activeCliRejection, isCredentialRejected,
   findBalance,
   summarize,
 };

@@ -1,6 +1,6 @@
 'use strict';
 const {formatLocalTime}=require('./files.cjs');
-const {isCredentialNewerThan,balanceStaleThresholdMs}=require('./status.cjs');
+const {activeCliRejection,isCredentialNewerThan,balanceStaleThresholdMs}=require('./status.cjs');
 
 // Only associate cached events through a UID. An account label can be reused.
 function accountCheck(data,p,previous) {
@@ -58,7 +58,8 @@ function accountCheck(data,p,previous) {
     const r=cliAuth.latestRejection;
     const flags=[cliAuth.crossSiteDetected?'跨站':'',cliAuth.cooldownSkipCount?'冷却跳过 '+cliAuth.cooldownSkipCount:''].filter(Boolean).join(' · ');
     evidence.push('CLI 日志  '+date(r.tsMs)+' · 401'+(flags?'（'+flags+'）':''));
-    failures.push({source:'CLI 日志',label:'401',time:r.tsMs});
+    if (activeCliRejection(cliAuth)) failures.push({source:'CLI 日志',label:'401',time:r.tsMs});
+    else notes.push('CLI 在此 401 后已续期成功');
   } else if (cliAuth?.crossSiteDetected) {
     evidence.push('CLI 日志  检测到认证域名与请求域名不一致');
   }

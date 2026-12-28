@@ -510,3 +510,75 @@ test('cliEnvironment removes auth tokens and normalizes isolated keys case-insen
   assert.equal(out.APPDATA, appData);
   assert.equal(out.LOCALAPPDATA, localAppData);
 });
+
+test('in-flight probe and batch 401 cannot poison replacement credentials', t => {
+  const {base,bin,app,write}=makeFixture(t,{signinMode:'auto',pythonExe:process.execPath});
+  const dir=path.join(base,'workbuddy-auto-signin');
+  const file=app.profileAuthPath('a'),snap=path.join(dir,'accounts','a.info');
+  write(path.join(dir,'signin.py'),'');
+  write(path.join(dir,'accounts','accounts.json'),{accounts:[{uid:'u',name:'a',credential:'a.info'}]});
+  const login=n=>({account:{uid:'u'},auth:{accessToken:'fake'+n,lastRefreshTime:n}});
+  for(const target of [file,snap]){
+    write(target,login(1));
+    write(path.join(bin,'cb_balance.py'),[
+      "require('fs').writeFileSync("+JSON.stringify(target)+","+JSON.stringify(JSON.stringify(login(2)))+");",
+      "console.log(JSON.stringify({registry_ok:true,accounts:[{uid:'u',http:401,status:'auth_rejected'}]}));"
+    ].join('\n'));
+    if(target===file) assert.match(app.terminalContext().onlineCheck('a'),/变化/);
+    else assert.equal(app.getBalances(true,false).accounts[0].status,'pending');
+    assert.ok(!fs.existsSync(app.rejectionsFile));
+  }
+});
+
+test('direct sync, diagnostics, cache and persistent CLI rejection agree after a quick refresh', t=>{
+  const {base,root,app,write}=makeFixture(t,{signinMode:'auto'});
+  const dir=path.join(base,'workbuddy-auto-signin');
+  write(path.join(dir,'signin.py'),'');
+  write(path.join(dir,'accounts','accounts.json'),{accounts:[{uid:'u',name:'a',credential:'a.info'}]});
+  const p={id:'a',name:'a',boundUid:'u'};
+  write(app.profilesFile,{active:'a',profiles:[p]});
+  const log=path.join(root,'a','.codebuddy','logs','2026-12-28','session.log');
+  const reject='[2026/12/28 01:00:00.000] [Warning] [pid=42] [AuthInterceptor] business API 401, deferring to refreshSession';
+  const ts=new Date(2026,11,28,1).getTime();
+  const login=n=>write(app.profileAuthPath('a'),{account:{uid:'u'},auth:{accessToken:'fake'+n,lastRefreshTime:n}});
+  login(ts-2000);
+  write(log,reject);
+  const check=()=>app.ensureAutoSignin(p,app.readProfileAuth('a'),null,app.loadAutoRegistry(),{allowBind:false});
+  assert.equal(check().blockedReason,'auth_rejected');
+  app.syncSnapshots();
+  assert.ok(fs.existsSync(app.rejectionsFile));
+  login(ts+420);
+  write(log,reject+'\n[2026/12/28 01:00:00.450] [Info] [pid=42] [AuthRefresh] succeeded: sessionPublished=true');
+  assert.equal(check().needsSync,true);
+  const data=app.terminalContext().menuData(false,true);
+  assert.equal(data.snapshot.profiles[0].cliAuthRejected,false);
+  assert.equal(accountCheck(data,p).attention,false);
+  app.syncSnapshots();
+  assert.equal(JSON.parse(fs.readFileSync(app.rejectionsFile)).rejections[uidHash('u')],undefined);
+});
+
+test('orphan sweep preserves a pending login even if its parent is gone', t=>{
+  const {app,root,write}=makeFixture(t);
+  const id='.login-pend01';
+  write(path.join(root,id,'.cb-owner'),'99999999');
+  write(app.profileAuthPath(id),{account:{uid:'u'},auth:{accessToken:'pending'}});
+  assert.deepEqual(cleanupStaleLoginDirs(root),[]);
+  assert.equal(app.readProfileAuth(id).uid,'u');
+});
+
+test('failed write keeps staged credentials for recovery without auto-importing them', async t=>{
+  const {root,app,entry,write}=makeFixture(t,{signinMode:'off'});
+  const rel=path.relative(app.home('a'),app.profileAuthPath('a'));
+  write(entry,`
+    const fs=require('fs'), path=require('path');
+    const file=path.join(process.env.HOME,${JSON.stringify(rel)});
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    fs.writeFileSync(file,JSON.stringify({account:{uid:'u'},auth:{accessToken:'pending'}}));
+  `);
+  fs.mkdirSync(app.profilesFile+'.bak');
+  await assert.rejects(app.isolated('a'),/EISDIR|EPERM|EACCES|EEXIST|ENOTEMPTY/);
+  const dir=fs.readdirSync(root).find(x=>x.startsWith('.login-'));
+  assert.ok(dir);
+  assert.equal(app.readProfileAuth(dir).uid,'u');
+  assert.equal(app.readProfileAuth('a').exists,false);
+});

@@ -229,7 +229,7 @@ function createApp(opts = {}) {
       return '本地身份异常或登录已过期，请先在账号管理中登录修复';
     const result=probeAuthFile(auth.path);
     const after=readProfileAuth(id);
-    if(after.uid!==auth.uid || after.mtimeMs!==auth.mtimeMs || after.logoutMarker)
+    if(result?.status==='pending' || after.uid!==auth.uid || after.mtimeMs!==auth.mtimeMs || after.logoutMarker)
       return '检查期间登录状态有变化，请重新检查';
     if(!result) return '未能检查，请确认已安装签到组件和 Python';
     if(result.uid && String(result.uid)!==auth.uid) return '查询身份不符，请核对账号';

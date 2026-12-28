@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { withLock, atomicWriteJson, uidHint } = require('./files.cjs');
+const { withLock, atomicWriteJson, uidHint, tokenSignature, credentialFingerprint } = require('./files.cjs');
 const { validateProfileName, validateProfileId, detectUidConflicts, assertIdentity } = require('./identity.cjs');
 
 const { AUTH_RELATIVE, localHome, same } = require('./migration.cjs');
@@ -39,16 +39,20 @@ function createProfileStore({ root, profilesFile, log }) {
       const now = Date.now();
       const expired = Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= now;
       const refreshExpired = Number.isFinite(refreshExpiresAt) && refreshExpiresAt > 0 && refreshExpiresAt <= now;
+      const lastRefresh = Number(a.lastRefreshTime) || 0;
+      const tokenSig = tokenSignature(a.accessToken);
       return {
         ok: true,
         path: p,
         exists: true,
         mtimeMs: st.mtimeMs,
         uid: String(acc.uid),
-        hasAccessToken:typeof a.accessToken==='string' && !!a.accessToken.trim(),
+        hasAccessToken: Boolean(tokenSig),
+        tokenSig,
+        fingerprint: credentialFingerprint(acc.uid, lastRefresh, a.accessToken),
         nickname: String(acc.nickname || uidHint(acc.uid)),
         domain: String(a.domain || ''),
-        lastRefresh: Number(a.lastRefreshTime) || 0,
+        lastRefresh,
         expiresAt: Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : 0,
         refreshExpiresAt: Number.isFinite(refreshExpiresAt) && refreshExpiresAt > 0 ? refreshExpiresAt : 0,
         expired,
@@ -105,7 +109,7 @@ function createProfileStore({ root, profilesFile, log }) {
     }
   }
 
-  function mutate(change,rollback) {
+  function mutate(change,rollback,options={}) {
     return withLock(profilesFile, log, () => {
       const db = load();
       const previous = JSON.stringify(db);
@@ -121,7 +125,7 @@ function createProfileStore({ root, profilesFile, log }) {
         rollback?.();
         throw e;
       }
-    });
+    }, options.lockTimeoutMs);
   }
 
   function select(id) {
@@ -146,6 +150,7 @@ function createProfileStore({ root, profilesFile, log }) {
   }
 
   // Keep the old file in memory only. Never publish an unchecked browser login.
+  // After the first valid save, allow strictly newer same-UID refreshes to stay in sync.
   function prepareLogin(id) {
     const original=load().profiles.find(x=>x.id===id && !x.hidden);
     const target=profileAuthPath(id);
@@ -155,30 +160,69 @@ function createProfileStore({ root, profilesFile, log }) {
       catch(e){ if(e.code!=='ENOENT') throw e; return null; }
     });
     const before=snapshot();
+    let lastSaved=null;
+    const tagged=(message,code)=>{
+      const err=Error(message);
+      err.code=code;
+      return err;
+    };
     return (tempId,final=true)=>{
       let payload;
       try { payload=JSON.parse(fs.readFileSync(profileAuthPath(tempId),'utf8')); }
       catch(e) {
+        if(lastSaved) return false;
         if(e.code==='ENOENT' || (!final && (e instanceof SyntaxError || ['EPERM','EACCES','EBUSY'].includes(e.code)))) return false;
-        throw Error('无法读取新登录，原账号未变');
+        throw tagged('无法读取新登录，原账号未变','CB_LOGIN_UNREADABLE');
       }
       const staged=payload && readProfileAuth(tempId,payload);
       if(!canBind(staged)) {
-        if(!final) return false;
-        throw Error('新登录无效或已过期，未更新账号');
+        if(lastSaved || !final) return false;
+        throw tagged('新登录无效或已过期，未更新账号','CB_LOGIN_INVALID');
+      }
+      if(lastSaved) {
+        if(staged.uid!==lastSaved.uid) {
+          log('WARN','隔离登录保存后检测到不同身份，已保留首次已保存凭据 profile='+id);
+          return false;
+        }
+        const refreshMs=Number(staged.lastRefresh)||0;
+        const sig=staged.tokenSig || tokenSignature(payload?.auth?.accessToken);
+        if(lastSaved.refreshMs>0 && refreshMs===0) return false;
+        const isNewer=(refreshMs>lastSaved.refreshMs) ||
+          (refreshMs===lastSaved.refreshMs && Boolean(sig) && sig!==lastSaved.sig);
+        if(!isNewer) return false;
+        let replaced=false;
+        const prevSnap=lastSaved.snapshot;
+        const lockOpts={lockTimeoutMs:final?3000:200};
+        mutate(db=>{
+          check(id);
+          const p=db.profiles.find(x=>x.id===id && !x.hidden);
+          if(!p || p.boundUid!==lastSaved.uid || snapshot().some((v,i)=>v!==prevSnap[i])) return;
+          fs.mkdirSync(path.dirname(target),{recursive:true});
+          atomicWriteJson(target,payload);
+          replaced=true;
+          lastSaved={uid:staged.uid,refreshMs,sig,snapshot:snapshot()};
+        },()=>{
+          if(replaced) {
+            if(prevSnap[0]===null) fs.rmSync(target,{force:true});
+            else fs.writeFileSync(target,Buffer.from(prevSnap[0],'base64'));
+            if(prevSnap[1]===null) fs.rmSync(target+'.logged-out',{force:true});
+            else fs.writeFileSync(target+'.logged-out',Buffer.from(prevSnap[1],'base64'));
+          }
+        },lockOpts);
+        return replaced;
       }
       let replaced=false;
       mutate(db=>{
           check(id);
           const p=db.profiles.find(x=>x.id===id && !x.hidden);
           if(!p || p.boundUid!==original.boundUid || p.name!==original.name ||
-             snapshot().some((v,i)=>v!==before[i])) throw Error('登录期间账号已变化，未覆盖，请重试');
+             snapshot().some((v,i)=>v!==before[i])) throw tagged('登录期间账号已变化，未覆盖，请重试','CB_LOGIN_CONFLICT');
           const {authMap}=collectAuthState(db.profiles);
           const owner=db.profiles.find(x=>x.id!==id &&
             (x.boundUid===staged.uid || authMap[x.id].uid===staged.uid));
-          if(owner) throw Error('扫码账号已属于「'+owner.name+'」，原登录已保留');
+          if(owner) throw tagged('扫码账号已属于「'+owner.name+'」，原登录已保留','CB_LOGIN_UID_MISMATCH');
           const expected=p.boundUid || authMap[id].uid;
-          if(expected && expected!==staged.uid) throw Error('与原账号不符，已保留原登录。换账号请使用「添加账号」');
+          if(expected && expected!==staged.uid) throw tagged('与原账号不符，已保留原登录。换账号请使用「添加账号」','CB_LOGIN_UID_MISMATCH');
           fs.mkdirSync(path.dirname(target),{recursive:true});
           atomicWriteJson(target,payload);
           replaced=true;
@@ -191,7 +235,13 @@ function createProfileStore({ root, profilesFile, log }) {
           else fs.writeFileSync(target,Buffer.from(before[0],'base64'));
           if(before[1]!==null) fs.writeFileSync(target+'.logged-out',Buffer.from(before[1],'base64'));
         }
-      });
+      },{lockTimeoutMs:final?3000:200});
+      lastSaved={
+        uid:staged.uid,
+        refreshMs:Number(staged.lastRefresh)||0,
+        sig:staged.tokenSig || tokenSignature(payload?.auth?.accessToken),
+        snapshot:snapshot(),
+      };
       return true;
     };
   }

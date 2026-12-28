@@ -1,5 +1,6 @@
 'use strict';
 const {formatLocalTime}=require('./files.cjs');
+const {isCredentialNewerThan,balanceStaleThresholdMs}=require('./status.cjs');
 
 // Only associate cached events through a UID. An account label can be reused.
 function accountCheck(data,p,previous) {
@@ -38,20 +39,31 @@ function accountCheck(data,p,previous) {
   const signin=name && accounts.filter(a=>a.name.toLowerCase()===name).length===1
     ? signinByAcct[name] : null;
   const balance=uid && balRes.accounts.find(b=>b?.uid && String(b.uid)===uid);
+  const cliAuth=data.cliAuthByProfile?.[p.id] || null;
+  const staleAfterMs=balanceStaleThresholdMs(snapshot.refreshMinutes);
   const date=t=>Number.isFinite(t) && t>0 ? formatLocalTime(t) : '时间未知';
   if (balance?.status==='mismatch') add('快照不符','余额缓存记录的签到快照与登记身份不符，请检查账号关联。');
   const failures=[];
-  for (const [source,event,time] of [['签到',signin,signin?.tsMs],['余额',balance,balRes.ts]]) {
+  for (const [source,event,time] of [['签到',signin,signin?.tsMs],['余额',balance,balance?.sampledAt || balRes.ts]]) {
     if (!event) continue;
     const http401=Number(event.http)===401;
     const rejected=http401 || event.status==='auth_rejected' || event.result==='AUTH_REJECTED';
     const label=http401?'401':rejected?'认证被拒':event.result || event.status || '无状态';
-    evidence.push(source+'记录  '+date(time)+' · '+label);
+    const ageNote=source==='余额' && event.ok && time>0 && Date.now()-time>staleAfterMs
+      ? '（缓存较旧）' : '';
+    evidence.push(source+'记录  '+date(time)+' · '+label+ageNote);
     if (rejected) failures.push({source,label,time});
   }
+  if (cliAuth?.latestRejection) {
+    const r=cliAuth.latestRejection;
+    const flags=[cliAuth.crossSiteDetected?'跨站':'',cliAuth.cooldownSkipCount?'冷却跳过 '+cliAuth.cooldownSkipCount:''].filter(Boolean).join(' · ');
+    evidence.push('CLI 日志  '+date(r.tsMs)+' · 401'+(flags?'（'+flags+'）':''));
+    failures.push({source:'CLI 日志',label:'401',time:r.tsMs});
+  } else if (cliAuth?.crossSiteDetected) {
+    evidence.push('CLI 日志  检测到认证域名与请求域名不一致');
+  }
   if (failures.length) {
-    const past=failures.every(f=>f.time>0 && auth.ok && auth.uid===uid &&
-      Math.max(auth.lastRefresh || 0,auth.mtimeMs || 0)>f.time+1000);
+    const past=failures.every(f=>isCredentialNewerThan(auth,uid,f.time));
     const label=failures.some(f=>f.label==='401')?'401':'认证被拒';
     const tip=failures.map(f=>f.source+'曾返回 '+f.label).join('、');
     if (past) notes.unshift(tip+'，之后凭据有更新，是否恢复未知');

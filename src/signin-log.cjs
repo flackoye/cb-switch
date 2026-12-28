@@ -112,7 +112,7 @@ function aggregatePendingActivities(signinByAcct, allowedAccountNames) {
   };
 }
 
-function evaluateWatchAlerts(prevWatch, signinByAcct, balanceCache, regAccounts, nowMs) {
+function evaluateWatchAlerts(prevWatch, signinByAcct, balanceCache, regAccounts, nowMs, cliAuthAlerts = []) {
   const isFirstRun = !prevWatch || !Number(prevWatch.lastScanMs);
   const lastScanMs = prevWatch && Number(prevWatch.lastScanMs) ? Number(prevWatch.lastScanMs) : 0;
   const prevAccounts = (prevWatch && prevWatch.accounts && typeof prevWatch.accounts === 'object') ? prevWatch.accounts : {};
@@ -179,6 +179,29 @@ function evaluateWatchAlerts(prevWatch, signinByAcct, balanceCache, regAccounts,
     } else if (cachedBal) {
       mergedBalances.push({ name: cachedBal.name, ok: true, remaining: Number(cachedBal.remaining) });
     }
+  }
+
+  for (const item of Array.isArray(cliAuthAlerts) ? cliAuthAlerts : []) {
+    if (!item || !item.profileId || !item.latestRejection) continue;
+    const first = item.firstRejection || item.latestRejection;
+    const latest = item.latestRejection;
+    const stateKey = `__cli:${item.profileId}`;
+    const prev = prevAccounts[stateKey] || {};
+    const next = Object.assign({}, prev);
+    const alertKey = `${first.tsMs}|${first.httpStatus || 401}`;
+    const latestDate = String(latest.ts || '').slice(0, 10);
+    const isFresh = isFirstRun ? (latestDate === today) : (latest.tsMs > lastScanMs || latestDate === today);
+    if (isFresh && prev.lastCliAlertKey !== alertKey) {
+      const hhmm = String(first.ts || '').slice(11, 16) || formatLocalTime(first.tsMs).slice(11, 16);
+      const count = Number(item.rejectedCount) || 1;
+      const crossNote = item.crossSiteDetected ? '，检测到跨站域名差异' : '';
+      toasts.push({
+        title: 'CB Switch CLI 认证告警',
+        message: `账号「${item.name || item.profileId}」的官方 CLI 日志在 ${hhmm} 首次出现 401 认证被拒（共 ${count} 次${crossNote}），请打开 CB Switch 诊断或重新 /login。`,
+      });
+    }
+    next.lastCliAlertKey = alertKey;
+    nextAccounts[stateKey] = next;
   }
 
   return {

@@ -331,7 +331,7 @@ test('local account check keeps overlapping conflicts and never binds or probes'
 test('401 evidence stays with its UID and older errors do not prove a reconnect',()=>{
   const {accountCheck}=require('../src/account-health.cjs');
   const p={id:'one',name:'work',boundUid:'u'};
-  const auth={ok:true,uid:'u',mtimeMs:100};
+  const auth={ok:true,uid:'u',hasAccessToken:true,mtimeMs:100,lastRefresh:100};
   const data={db:{profiles:[p]},authMap:{one:auth},snapshot:{profiles:[p]},
     reg:{accounts:[{name:'personal',uid:'u'},{name:'work',uid:'different'}]},
     balRes:{ts:5000,accounts:[{uid:'different',http:401},{uid:'u',status:'network'}]},
@@ -341,7 +341,11 @@ test('401 evidence stays with its UID and older errors do not prove a reconnect'
   assert.doesNotMatch(check().details.join(' '),/401|重连/);
   data.signinByAcct.personal={tsMs:2000,http:401};
   assert.match(check().summary,/401/);
+  // mtimeMs alone must never clear a 401 without a newer lastRefreshTime.
   auth.mtimeMs=6000;
+  assert.equal(check().attention,true);
+  assert.match(check().summary,/401/);
+  auth.lastRefresh=6000;
   assert.equal(check().attention,false);
   assert.match(check().summary,/401.*更新/);
   data.balRes.accounts[1]={uid:'u',status:'auth_rejected',http:401};

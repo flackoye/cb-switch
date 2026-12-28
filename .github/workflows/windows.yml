@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Profiles, migration, terminal and update tests
-        run: node --test tests/core.test.cjs tests/terminal.test.cjs tests/update.test.cjs tests/migration.test.cjs
+        run: node --test tests/core.test.cjs tests/terminal.test.cjs tests/update.test.cjs tests/migration.test.cjs tests/stability.test.cjs
       - name: Compiled tray and isolated installation
         run: .\tests\smoke.ps1
       - name: Package, upgrade and task ownership

@@ -36,36 +36,159 @@ function sessions(root,log) {
   return {enter,count:id=>list(id).length};
 }
 
-async function loginIsolated({root,store,id,entry,env,sessions,log}) {
+const LOGIN_DIR_RE=/^\.login-[A-Za-z0-9]{6,}$/;
+const LOGIN_OWNER_FILE='.cb-owner';
+const DEFAULT_STALE_LOGIN_MS=24*60*60*1000;
+const TRANSIENT_LOGIN_CODES=new Set(['EPERM','EACCES','EBUSY','EAGAIN','ETIMEDOUT','CB_LOCK_BUSY']);
+
+function pidAlive(pid) {
+  if(!Number.isInteger(pid) || pid<=0) return false;
+  try { process.kill(pid,0); return true; }
+  catch(e) { return e.code!=='ESRCH'; }
+}
+
+function isTransientLoginError(err) {
+  return Boolean(err && TRANSIENT_LOGIN_CODES.has(err.code));
+}
+
+function hasLiveLoginSession(root,ignorePid=0) {
+  const dir=path.join(root,'.sessions');
+  if(!fs.existsSync(dir)) return false;
+  try {
+    return fs.readdirSync(dir).some(name=>{
+      const m=/^(\d+)-login-.+$/.exec(name);
+      if(!m) return false;
+      const pid=Number(m[1]);
+      if(ignorePid && pid===ignorePid) return false;
+      return pidAlive(pid);
+    });
+  } catch {
+    return true;
+  }
+}
+
+function cleanupStaleLoginDirs(root,log=()=>{},options={}) {
+  const nowMs=Number(options.nowMs)>0 ? Number(options.nowMs) : Date.now();
+  const staleMs=Number.isFinite(options.staleMs) && options.staleMs>=0 ? options.staleMs : DEFAULT_STALE_LOGIN_MS;
+  const ignoreDir=options.ignoreDir ? path.resolve(options.ignoreDir).toLowerCase() : '';
+  const hasOtherLogin=options.skipSessionCheck===true ? false : hasLiveLoginSession(root,Number(options.ignorePid)||0);
+  const removed=[];
+  let entries;
+  try { entries=fs.readdirSync(root); } catch { return removed; }
+  for(const name of entries) {
+    if(!LOGIN_DIR_RE.test(name)) continue;
+    const target=path.join(root,name);
+    if(ignoreDir && path.resolve(target).toLowerCase()===ignoreDir) continue;
+    let st;
+    try { st=fs.lstatSync(target); } catch { continue; }
+    if(!st.isDirectory() || st.isSymbolicLink()) continue;
+    let canRemove=false;
+    const ownerPath=path.join(target,LOGIN_OWNER_FILE);
+    let ownerRaw=null;
+    try { ownerRaw=fs.readFileSync(ownerPath,'utf8').trim(); } catch {}
+    if(ownerRaw!==null) {
+      const ownerPid=Number(ownerRaw);
+      if(Number.isInteger(ownerPid) && ownerPid>0) {
+        canRemove=!pidAlive(ownerPid);
+      }
+    } else if(!hasOtherLogin) {
+      let newestMs=st.mtimeMs;
+      const cbDir=path.join(target,'.codebuddy');
+      try {
+        const cbStat=fs.lstatSync(cbDir);
+        if(cbStat.mtimeMs>newestMs) newestMs=cbStat.mtimeMs;
+      } catch {}
+      canRemove=nowMs-newestMs>=staleMs;
+    }
+    if(!canRemove) continue;
+    try {
+      fs.rmSync(target,{recursive:true,force:true,maxRetries:3,retryDelay:50});
+      removed.push(name);
+    } catch(e) {
+      log('WARN','残留登录目录清理失败 '+name+' '+(e.code||e.message));
+    }
+  }
+  return removed;
+}
+
+async function loginIsolated({root,store,id,entry,env,sessions,log,onFeedback}) {
   store.check(id);
   const release=sessions.enter(id,true);
   let dir;
+  const feedback=typeof onFeedback==='function'
+    ? onFeedback
+    : msg=>{ try { process.stderr.write(msg); } catch {} };
   try {
+    // Sweep only dead-owner dirs or >24h legacy dirs when no other login session is active.
+    cleanupStaleLoginDirs(root,log,{ignorePid:process.pid});
     const commit=store.prepareLogin(id);
     dir=fs.mkdtempSync(path.join(root,'.login-'));
+    try { fs.writeFileSync(path.join(dir,LOGIN_OWNER_FILE),String(process.pid),{flag:'wx'}); } catch {}
     fs.mkdirSync(path.join(dir,'.codebuddy'));
     const isolated=env(dir);
     isolated.LOCALAPPDATA=path.join(dir,'AppData','Local');
     isolated.APPDATA=path.join(dir,'AppData','Roaming');
     for(const d of [isolated.LOCALAPPDATA,isolated.APPDATA]) fs.mkdirSync(d,{recursive:true});
     const tempId=path.basename(dir);
-    let saved=false, failure;
-    // One authorization per login window. A partial write is not a failed login.
+    let saved=false, failure, loggedTransient=false, warnedFailure=false;
+    let resyncTimer=null;
+    let lastSigintAt=0;
+    // One authorization per login window; after initial save keep syncing strictly newer refreshes.
     function capture(final=false) {
-      if(saved || failure) return;
+      if(failure) return;
       try {
-        saved=commit(tempId,final);
+        const updated=commit(tempId,final);
+        if(updated && !saved) {
+          saved=true;
+          clearInterval(timer);
+          if(!final && !resyncTimer) {
+            resyncTimer=setInterval(()=>capture(false),500);
+            resyncTimer.unref?.();
+          }
+          log('INFO','隔离登录已核对并保存 profile='+id);
+        } else if(updated && saved) {
+          log('INFO','隔离登录凭据已在退出前同步更新 profile='+id);
+        }
       } catch(e) {
+        if(saved) {
+          log('WARN','隔离登录保存后同步刷新失败 profile='+id+' '+(e.code||e.message));
+          return;
+        }
+        if(!final && isTransientLoginError(e)) {
+          if(!loggedTransient) {
+            loggedTransient=true;
+            log('WARN','隔离登录保存暂忙，将自动重试 profile='+id+' '+(e.code||''));
+          }
+          return;
+        }
         failure=e;
+        clearInterval(timer);
+        if(resyncTimer) { clearInterval(resyncTimer); resyncTimer=null; }
+        if(!warnedFailure && e.code==='CB_LOGIN_UID_MISMATCH') {
+          warnedFailure=true;
+          feedback('\n[CB Switch] '+e.message+'。请切换浏览器账号后重试，或关闭此窗口。\n');
+        }
       }
-      if(saved || failure) clearInterval(timer);
-      if(saved) log('INFO','隔离登录已核对并保存 profile='+id);
     }
     const child=cp.spawn(process.execPath,[entry],{
       env:isolated,cwd:dir,stdio:'inherit'
     });
-    // Windows may signal console closure before the next polling tick.
-    const onClose=()=>capture();
+    // Keep polling alive on Ctrl+C so the parent doesn't abandon .login-* before the CLI exits.
+    const onSigint=()=>{
+      const now=Date.now();
+      capture(false);
+      if(now-lastSigintAt<1500) {
+        try { child.kill(); } catch {}
+      }
+      lastSigintAt=now;
+    };
+    const onTerminate=()=>{
+      capture(false);
+      try { child.kill(); } catch {}
+    };
+    const onClose=()=>capture(false);
+    process.on('SIGINT',onSigint);
+    process.once('SIGTERM',onTerminate);
     if(process.platform==='win32') process.once('SIGHUP',onClose);
     const timer=setInterval(capture,150);
     let code;
@@ -76,6 +199,9 @@ async function loginIsolated({root,store,id,entry,env,sessions,log}) {
       });
     } finally {
       clearInterval(timer);
+      if(resyncTimer) { clearInterval(resyncTimer); resyncTimer=null; }
+      process.off('SIGINT',onSigint);
+      process.off('SIGTERM',onTerminate);
       if(process.platform==='win32') process.off('SIGHUP',onClose);
     }
     capture(true);
@@ -88,7 +214,7 @@ async function loginIsolated({root,store,id,entry,env,sessions,log}) {
   } finally {
     release();
     if(dir) {
-      try { fs.rmSync(dir,{recursive:true,force:true,maxRetries:3}); }
+      try { fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:50}); }
       catch(e){log('WARN','临时登录目录清理失败 '+dir+' '+e.code);}
     }
   }
@@ -128,4 +254,4 @@ function entryStatus(bin) {
   }
   return {path:'未找到 codebuddy',current:false};
 }
-module.exports={managedBin,sessions,loginIsolated,entryStatus};
+module.exports={managedBin,sessions,loginIsolated,entryStatus,cleanupStaleLoginDirs};

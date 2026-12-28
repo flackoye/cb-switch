@@ -3,28 +3,54 @@ const { preferences } = require('./preferences.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const cp = require('node:child_process');
-const { formatLocalDate, formatLocalTime, atomicWriteJson, uidHint } = require('./files.cjs');
+const { withLock, formatLocalDate, formatLocalTime, atomicWriteJson, uidHint, uidHash, tokenSignature, credentialFingerprint } = require('./files.cjs');
 const { ACCOUNT_NAME_RE, RESERVED_ACCOUNT_NAMES, identityReason } = require('./identity.cjs');
 const { parseSigninLogText, evaluateWatchAlerts, computeLowBalanceState } = require('./signin-log.cjs');
+const { isCredentialNewerThan, isCredentialRejected } = require('./status.cjs');
+const { scanProfileCliAuthLogs } = require('./cli-auth-log.cjs');
 
 const BALANCE_CACHE_TTL_MS = 30_000;
-function snapshotNeeded(auth,binding) {
-  if(!binding.exists) return true;
+function snapshotNeeded(auth, binding) {
+  if (!binding.exists) return true;
+  const registryMatches = Boolean(binding.uid && binding.uid === auth.uid);
   let saved;
-  try { saved=JSON.parse(fs.readFileSync(binding.credPath,'utf8')); }
-  catch { return false; }
-  if(String(saved?.account?.uid)!==auth.uid) return false;
-  const previous=Number(saved.auth?.lastRefreshTime)||0;
-  if(previous && !auth.lastRefresh) return false;
-  if(previous && auth.lastRefresh && previous!==auth.lastRefresh) return auth.lastRefresh>previous;
-  if(auth.mtimeMs<=binding.credMtimeMs) return false;
+  try { saved = JSON.parse(fs.readFileSync(binding.credPath, 'utf8')); }
+  catch (e) {
+    // Self-heal a corrupted snapshot only when the registry entry already owns this UID.
+    return Boolean(e instanceof SyntaxError && registryMatches);
+  }
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return registryMatches;
+  const savedUid = saved.account?.uid;
+  if (!savedUid) return registryMatches;
+  if (String(savedUid) !== auth.uid) return false;
+  const savedSig = tokenSignature(saved.auth?.accessToken);
+  if (!savedSig) return registryMatches;
+  const previous = Number(saved.auth?.lastRefreshTime) || 0;
+  const currentRefresh = Number(auth.lastRefresh) || 0;
+  if (previous > 0 && currentRefresh > 0 && previous !== currentRefresh) return currentRefresh > previous;
+  if (previous === 0 && currentRefresh > 0) return true;
+  if (auth.mtimeMs <= binding.credMtimeMs) return false;
   let current;
-  try { current=JSON.parse(fs.readFileSync(auth.path,'utf8')); }
+  try { current = JSON.parse(fs.readFileSync(auth.path, 'utf8')); }
   catch { return false; }
-  return String(current.account?.uid)===auth.uid && current.auth?.accessToken!==saved.auth?.accessToken;
+  const currentSig = tokenSignature(current?.auth?.accessToken);
+  return String(current?.account?.uid) === auth.uid && Boolean(currentSig && currentSig !== savedSig);
 }
 
-function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAuth }) {
+function readCredMeta(filePath) {
+  if (!filePath) return null;
+  try {
+    const d = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const uid = String(d?.account?.uid || '');
+    const lastRefreshMs = Number(d?.auth?.lastRefreshTime) || 0;
+    const fingerprint = credentialFingerprint(uid, lastRefreshMs, d?.auth?.accessToken);
+    return uid ? { uid, lastRefreshMs, fingerprint } : null;
+  } catch {
+    return null;
+  }
+}
+
+function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAuth, home, listVisibleProfiles }) {
   const enabled = mode !== 'off';
   const defaultAutoDir = path.join(path.dirname(root), 'workbuddy-auto-signin');
   const autoDir = opts.autoDir || process.env.CB_AUTO_SIGNIN_DIR || fileCfg.autoSigninDir || defaultAutoDir;
@@ -37,6 +63,117 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
   const alertStateFile = opts.alertStateFile || path.join(binDir, 'balance-alert-state.json');
   const watchStateFile = opts.watchStateFile || path.join(binDir, 'alert-watch-state.json');
   const balanceCacheFile = opts.balanceCacheFile || path.join(binDir, 'balance-cache.json');
+  const rejectionsFile = opts.rejectionsFile || path.join(binDir, 'auth-rejections.json');
+
+  function readAuthRejections() {
+    try {
+      const data = JSON.parse(fs.readFileSync(rejectionsFile, 'utf8'));
+      return data && data.rejections && typeof data.rejections === 'object' && !Array.isArray(data.rejections)
+        ? data.rejections
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function recordAuthRejection(uid, info) {
+    const key = uidHash(uid);
+    const rejectedAtMs = Number(info?.rejectedAtMs) || 0;
+    if (!key || rejectedAtMs <= 0) return;
+    const entry = {
+      rejectedAtMs,
+      lastRefreshMs: Number(info.lastRefreshMs) || 0,
+      fingerprint: String(info.fingerprint || ''),
+      source: String(info.source || 'unknown'),
+      http: Number(info.http) || 401,
+    };
+    try {
+      fs.mkdirSync(path.dirname(rejectionsFile), { recursive: true });
+      withLock(rejectionsFile, log, () => {
+        const cur = readAuthRejections();
+        const prev = cur[key];
+        if (prev && prev.rejectedAtMs > entry.rejectedAtMs && prev.fingerprint === entry.fingerprint) return;
+        if (prev && prev.rejectedAtMs > entry.rejectedAtMs && prev.lastRefreshMs >= entry.lastRefreshMs) return;
+        cur[key] = entry;
+        atomicWriteJson(rejectionsFile, { schemaVersion: 1, rejections: cur });
+      });
+    } catch (e) {
+      log('WARN', `Save auth rejection failed: ${e.message}`);
+    }
+  }
+
+  function clearAuthRejection(uid, meta, okAtMs) {
+    const key = uidHash(uid);
+    if (!key || !fs.existsSync(rejectionsFile)) return;
+    try {
+      withLock(rejectionsFile, log, () => {
+        const cur = readAuthRejections();
+        const prev = cur[key];
+        if (!prev) return;
+        const okRefresh = Number(meta?.lastRefreshMs ?? meta?.lastRefresh) || 0;
+        const okFp = String(meta?.fingerprint || '');
+        const sameCred = Boolean(okFp && prev.fingerprint && okFp === prev.fingerprint);
+        const newerCred = okRefresh > 0 && okRefresh > (prev.lastRefreshMs || 0);
+        if ((sameCred || newerCred || okRefresh > prev.rejectedAtMs) && okAtMs >= prev.rejectedAtMs) {
+          delete cur[key];
+          atomicWriteJson(rejectionsFile, { schemaVersion: 1, rejections: cur });
+        }
+      });
+    } catch (e) {
+      log('WARN', `Clear auth rejection failed: ${e.message}`);
+    }
+  }
+
+  function scanCliAuthLogs(profiles, options = {}) {
+    const out = {};
+    if (typeof home !== 'function') return out;
+    const list = Array.isArray(profiles) ? profiles : (typeof listVisibleProfiles === 'function' ? listVisibleProfiles() : []);
+    for (const p of list) {
+      if (!p || p.hidden || !p.id) continue;
+      const summary = scanProfileCliAuthLogs(home(p.id), options);
+      out[p.id] = summary;
+      if (options.persistRejections && summary.latestRejection) {
+        const auth = readProfileAuth(p.id);
+        if (auth && auth.ok && auth.uid && !isCredentialNewerThan(auth, auth.uid, summary.latestRejection.tsMs)) {
+          recordAuthRejection(auth.uid, {
+            rejectedAtMs: summary.latestRejection.tsMs,
+            lastRefreshMs: auth.lastRefresh || 0,
+            fingerprint: auth.fingerprint || '',
+            source: 'cli_log',
+            http: 401,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  function rejectionForSync(auth, binding, options) {
+    const rejections = options.rejections || readAuthRejections();
+    const stored = rejections[uidHash(auth.uid)];
+    if (stored && isCredentialRejected(auth, stored)) {
+      return { source: stored.source || 'auth_rejected', rejectedAtMs: stored.rejectedAtMs };
+    }
+    const cliSummary = options.cliAuthSummary || null;
+    if (cliSummary?.latestRejection && !isCredentialNewerThan(auth, auth.uid, cliSummary.latestRejection.tsMs)) {
+      return { source: 'cli_log', rejectedAtMs: cliSummary.latestRejection.tsMs };
+    }
+    if (binding && options.signinByAcct) {
+      const info = options.signinByAcct[String(binding.name || '').toLowerCase()];
+      const rejected = info?.result === 'AUTH_REJECTED' || Number(info?.http) === 401;
+      if (rejected && !isCredentialNewerThan(auth, auth.uid, info.tsMs)) {
+        const meta = readCredMeta(binding.credPath);
+        if (meta && meta.uid === auth.uid) {
+          const sameFp = Boolean(meta.fingerprint && auth.fingerprint && meta.fingerprint === auth.fingerprint);
+          const notNewer = (Number(auth.lastRefresh) || 0) <= (meta.lastRefreshMs || 0);
+          if (sameFp || notNewer) return { source: 'signin_log', rejectedAtMs: info.tsMs };
+        } else {
+          return { source: 'signin_log', rejectedAtMs: info.tsMs };
+        }
+      }
+    }
+    return null;
+  }
   let cachedPython = null;
   function pythonExe() {
     if (cachedPython) return cachedPython;
@@ -233,7 +370,26 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
     if (binding) {
       let changed = false;
       let error = null;
-      if (mode === 'auto' && auth.hasAccessToken && !auth.refreshExpired && snapshotNeeded(auth,binding)) {
+      if (mode === 'auto' && auth.hasAccessToken && !auth.refreshExpired && snapshotNeeded(auth, binding)) {
+        const rejectInfo = rejectionForSync(auth, binding, options);
+        if (rejectInfo) {
+          const msg = '当前凭据已被拒绝 (401)，已阻止同步签到快照';
+          log('WARN', `Blocked syncing rejected credential profile=${p.name} source=${rejectInfo.source}`);
+          return {
+            loggedIn: true,
+            uid: auth.uid,
+            nickname: auth.nickname,
+            linked: true,
+            name: binding.name,
+            needsSync: false,
+            changed: false,
+            created: false,
+            blockedReason: 'auth_rejected',
+            error: msg,
+            lastResult: binding.last_result,
+            lastRunAt: binding.last_run_at,
+          };
+        }
         if (!allowBind) {
           return {
             loggedIn: true,
@@ -273,6 +429,16 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
     }
 
     if (mode === 'read') return { loggedIn:true, uid:auth.uid, linked:false, skipped:'read' };
+
+    const rejectInfo = rejectionForSync(auth, null, options);
+    if (rejectInfo) {
+      log('WARN', `Blocked initial bind for rejected credential profile=${p.name} source=${rejectInfo.source}`);
+      return {
+        loggedIn: true, uid: auth.uid, nickname: auth.nickname, linked: false,
+        created: false, changed: false, blockedReason: 'auth_rejected',
+        error: '当前凭据已被拒绝 (401)，已阻止同步签到快照',
+      };
+    }
 
     // 新 UID 首次绑定：先检查名字是否和另一个不同 UID 冲突
     let bindName = String(p.originalName || p.name || '').trim();
@@ -403,12 +569,44 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
     if (mode !== 'auto' || !preferences(fileCfg).notifications) return { alerts: 0, checked: 0 };
     const reg = loadAutoRegistry();
     const signinByAcct = parseSigninStatus(reg);
+    for (const a of reg.accounts || []) {
+      const info = signinByAcct[String(a.name || '').toLowerCase()];
+      const rejected = info && (info.result === 'AUTH_REJECTED' || Number(info.http) === 401);
+      if (rejected && a.uid) {
+        const meta = readCredMeta(a.credPath);
+        recordAuthRejection(a.uid, {
+          rejectedAtMs: info.tsMs || Date.now(),
+          lastRefreshMs: meta?.lastRefreshMs || 0,
+          fingerprint: meta?.fingerprint || '',
+          source: 'signin_log',
+          http: 401,
+        });
+      }
+    }
+    const visible = typeof listVisibleProfiles === 'function' ? listVisibleProfiles() : [];
+    const cliMap = scanCliAuthLogs(visible, { persistRejections: true });
+    const cliAuthAlerts = [];
+    for (const p of visible) {
+      const summary = cliMap[p.id];
+      if (!summary?.latestRejection) continue;
+      const auth = readProfileAuth(p.id);
+      if (auth?.ok && auth.uid && isCredentialNewerThan(auth, auth.uid, summary.latestRejection.tsMs)) continue;
+      cliAuthAlerts.push({
+        profileId: p.id,
+        name: p.name,
+        firstRejection: summary.firstRejection,
+        latestRejection: summary.latestRejection,
+        rejectedCount: summary.rejectedCount,
+        crossSiteDetected: summary.crossSiteDetected,
+        cooldownSkipCount: summary.cooldownSkipCount,
+      });
+    }
     const balanceCache = readBalanceCache();
     let prevWatch = null;
     try { prevWatch = JSON.parse(fs.readFileSync(watchStateFile, 'utf8')); } catch {}
     const nowMs = Date.now();
     const { nextWatch, toasts, mergedBalances } = evaluateWatchAlerts(
-      prevWatch, signinByAcct, balanceCache, reg.accounts, nowMs
+      prevWatch, signinByAcct, balanceCache, reg.accounts, nowMs, cliAuthAlerts
     );
     for (const t of toasts) {
       log('WARN', `Watch alert: [${t.title}] ${t.message}`);
@@ -459,6 +657,25 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
       }
       try { atomicWriteJson(balanceCacheFile, { ts: now, accounts: list }); }
       catch (e) { log('WARN', 'Write balance cache failed: ' + e.message); }
+      const regForMeta = enabled ? loadAutoRegistry() : { accounts: [] };
+      const targetList = direct ? listIn : [];
+      for (const row of list) {
+        if (!row || !row.uid) continue;
+        const meta = direct
+          ? readCredMeta((targetList.find(x => x.uid === row.uid) || {}).path)
+          : readCredMeta((regForMeta.accounts.find(a => a.uid === row.uid) || {}).credPath);
+        if (row.status === 'auth_rejected' || Number(row.http) === 401) {
+          recordAuthRejection(row.uid, {
+            rejectedAtMs: now,
+            lastRefreshMs: meta?.lastRefreshMs || 0,
+            fingerprint: meta?.fingerprint || '',
+            source: 'balance_probe',
+            http: 401,
+          });
+        } else if (row.ok && !row.stale) {
+          clearAuthRejection(row.uid, meta, now);
+        }
+      }
       if (enabled) checkLowBalance(list, true);
       return { accounts: list, ts: now, fromCache: false, error: obj.error || null };
     } catch (e) {
@@ -473,7 +690,23 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
       const r = cp.spawnSync(pythonExe(), [balanceHelper, '--probe-file', authPath], { encoding: 'utf8', timeout: 15_000, windowsHide: true });
       const lines = (r.stdout || '').trim().split(/\r?\n/).filter(Boolean);
       const obj = JSON.parse(lines[lines.length - 1] || '{}');
-      return Array.isArray(obj.accounts) && obj.accounts[0] ? obj.accounts[0] : null;
+      const result = Array.isArray(obj.accounts) && obj.accounts[0] ? obj.accounts[0] : null;
+      if (result) {
+        const meta = readCredMeta(authPath);
+        const uid = String(result.uid || meta?.uid || '');
+        if (uid && (result.status === 'auth_rejected' || Number(result.http) === 401)) {
+          recordAuthRejection(uid, {
+            rejectedAtMs: Date.now(),
+            lastRefreshMs: meta?.lastRefreshMs || 0,
+            fingerprint: meta?.fingerprint || '',
+            source: 'balance_probe',
+            http: 401,
+          });
+        } else if (uid && result.ok) {
+          clearAuthRejection(uid, meta, Date.now());
+        }
+      }
+      return result;
     } catch (e) {
       log('WARN', `Probe auth file failed: ${e.message}`);
       return null;
@@ -497,7 +730,8 @@ function createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAu
 
   return { loadAutoRegistry, ensureAutoSignin, getBalances, watchAlerts, probeAuthFile,
     parseSigninStatus, readLastSigninSummary, checkLowBalance, alertStateFile, watchStateFile,
-    balanceCacheFile, autoDir, pythonExe };
+    balanceCacheFile, rejectionsFile, readAuthRejections, recordAuthRejection, clearAuthRejection,
+    scanCliAuthLogs, autoDir, pythonExe };
 }
 
-module.exports = { createWorkBuddy };
+module.exports = { createWorkBuddy, snapshotNeeded };

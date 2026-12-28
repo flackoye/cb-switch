@@ -8,10 +8,11 @@ const readline = require('node:readline');
 const { preferences, settingsMenu } = require('./preferences.cjs');
 const { createProfileStore } = require('./profile-store.cjs');
 const { createWorkBuddy } = require('./workbuddy.cjs');
-const { uidHint, formatLocalTime } = require('./files.cjs');
+const { uidHint, uidHash, formatLocalTime } = require('./files.cjs');
 const { PROFILE_ID_RE, ACCOUNT_NAME_RE, validateProfileId, validateProfileName, detectUidConflicts, assertIdentity, identityReason } = require('./identity.cjs');
 const { parseSigninLogText, aggregatePendingActivities, evaluateWatchAlerts, computeLowBalanceState } = require('./signin-log.cjs');
 const { findBalance, summarize } = require('./status.cjs');
+const ISOLATED_ENV_KEYS = new Set(['USERPROFILE', 'HOME', 'CODEBUDDY_CONFIG_DIR', 'WORKBUDDY_CONFIG_DIR']);
 
 const LOG_MAX_BYTES = 256 * 1024;
 const { TOKEN_KEYS: AUTH_TOKEN_ENV_KEYS } = require('./migration.cjs');
@@ -81,10 +82,17 @@ function createApp(opts = {}) {
   const sessions=stability.sessions(root,log);
   const store = createProfileStore({ root, profilesFile, log });
   const { home, profileAuthPath, readProfileAuth, collectAuthState, load, check, select, add, setHidden, bindIdentity } = store;
-  const adapter = createWorkBuddy({ opts, root, binDir, mode, fileCfg, log, readProfileAuth });
+  const AUTH_TOKEN_ENV_KEYS_UPPER = new Set(AUTH_TOKEN_ENV_KEYS.map(k => k.toUpperCase()));
+  const adapter = createWorkBuddy({
+    opts, root, binDir, mode, fileCfg, log, readProfileAuth, home,
+    listVisibleProfiles: () => {
+      try { return load().profiles.filter(p => !p.hidden); }
+      catch { return []; }
+    },
+  });
   const { loadAutoRegistry, ensureAutoSignin, getBalances, watchAlerts, probeAuthFile,
     parseSigninStatus, readLastSigninSummary, checkLowBalance, alertStateFile,
-    watchStateFile, balanceCacheFile } = adapter;
+    watchStateFile, balanceCacheFile, rejectionsFile, readAuthRejections, scanCliAuthLogs } = adapter;
 
   function log(level, message) {
     try {
@@ -108,6 +116,7 @@ function createApp(opts = {}) {
     if (st.blockedReason === 'duplicate_uid') return `⚠ 撞号告警：${st.error}`;
     if (st.blockedReason === 'uid_mismatch') return `⚠ 身份不符：${st.error}`;
     if (st.blockedReason === 'name_collision') return `⚠ 同名冲突：${st.error}`;
+    if (st.blockedReason === 'auth_rejected') return `⚠ 凭据被拒：${st.error}`;
     if (st.blockedReason === 'logged_out') return `⚠ 已登出：${st.error}`;
     if (st.blockedReason === 'expired') return `⚠ ${st.error}`;
     if (st.error && !st.loggedIn) return `自动签到：${st.error}`;
@@ -186,11 +195,19 @@ function createApp(opts = {}) {
       .map(p=>({uid:authMap[p.id].uid,path:profileAuthPath(p.id)}));
   }
 
-  function cliEnvironment(dir,env={...process.env}) {
-    Object.assign(env,{USERPROFILE:dir,HOME:dir,
-      CODEBUDDY_CONFIG_DIR:path.join(dir,'.codebuddy'),
-      WORKBUDDY_CONFIG_DIR:path.join(dir,'.workbuddy')});
-    for(const key of AUTH_TOKEN_ENV_KEYS) delete env[key];
+  function cliEnvironment(dir, env = { ...process.env }) {
+    for (const key of Object.keys(env)) {
+      const upper = key.toUpperCase();
+      if (AUTH_TOKEN_ENV_KEYS_UPPER.has(upper) || (env !== process.env && ISOLATED_ENV_KEYS.has(upper))) {
+        delete env[key];
+      }
+    }
+    Object.assign(env, {
+      USERPROFILE: dir,
+      HOME: dir,
+      CODEBUDDY_CONFIG_DIR: path.join(dir, '.codebuddy'),
+      WORKBUDDY_CONFIG_DIR: path.join(dir, '.workbuddy'),
+    });
     return env;
   }
 
@@ -227,11 +244,17 @@ function createApp(opts = {}) {
     if(mode!=='auto') return;
     const db=load();
     const {authMap,conflicts}=collectAuthState(db.profiles);
+    const reg=loadAutoRegistry();
+    const signinByAcct=parseSigninStatus(reg);
+    const cliAuthByProfile=scanCliAuthLogs(db.profiles.filter(p=>!p.hidden),{persistRejections:true});
+    const rejections=readAuthRejections();
     for(const p of db.profiles) {
       if(p.hidden || !store.canBind(authMap[p.id],conflicts.get(p.id)) ||
         identityReason(p,authMap[p.id],conflicts.get(p.id))) continue;
-      const result=ensureAutoSignin(p,authMap[p.id],null,loadAutoRegistry(),{allowBind:true});
-      if(result.error) log('WARN','签到同步未完成 profile='+p.id);
+      const result=ensureAutoSignin(p,authMap[p.id],null,reg,{
+        allowBind:true, rejections, cliAuthSummary:cliAuthByProfile[p.id], signinByAcct,
+      });
+      if(result.error) log('WARN','签到同步未完成 profile='+p.id+' reason='+(result.blockedReason||'error'));
     }
   }
 
@@ -245,13 +268,21 @@ function createApp(opts = {}) {
     });
     // Read identities after the potentially slow network operation.
     const db = load();
+    const visible = db.profiles.filter(p => !p.hidden);
     const { authMap, conflicts } = collectAuthState(db.profiles);
     const reg = loadAutoRegistry();
+    const signinByAcct = parseSigninStatus(reg);
+    const cliAuthByProfile = scanCliAuthLogs(visible, { persistRejections: Boolean(force && !cachedOnly) });
+    const rejectionsByUidHash = readAuthRejections();
     const states = {};
-    for (const p of db.profiles.filter(p => !p.hidden)) {
-      states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id), reg, { allowBind: false });
+    for (const p of visible) {
+      states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id), reg, {
+        allowBind: false, rejections: rejectionsByUidHash, cliAuthSummary: cliAuthByProfile[p.id], signinByAcct,
+      });
     }
-    return summarize(db, authMap, conflicts, states, balances, parseSigninStatus(reg), mode, fileCfg);
+    return summarize(db, authMap, conflicts, states, balances, signinByAcct, mode, fileCfg, {
+      cliAuthByProfile, rejectionsByUidHash, uidHash,
+    });
   }
 
   function doctor() {
@@ -502,20 +533,27 @@ function createApp(opts = {}) {
     const visible = db.profiles.filter(p => !p.hidden);
     const current = visible.find(p => p.id === db.active);
     const reg = loadAutoRegistry();
+    const signinByAcct = parseSigninStatus(reg);
+    const cliAuthByProfile = scanCliAuthLogs(visible, { persistRejections: !localOnly && forceBalance });
+    const rejectionsByUidHash = readAuthRejections();
     const states = {};
     for (const p of visible) {
-      states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id) || null, reg, { allowBind: !localOnly });
+      states[p.id] = ensureAutoSignin(p, authMap[p.id], conflicts.get(p.id) || null, reg, {
+        allowBind: !localOnly, rejections: rejectionsByUidHash, cliAuthSummary: cliAuthByProfile[p.id], signinByAcct,
+      });
     }
     const balRes = getBalances(forceBalance, localOnly,()=>balanceTargets(db,authMap,conflicts));
-    const signinByAcct = parseSigninStatus(reg);
+    const latestRejections = readAuthRejections();
 
-    const snapshot = summarize(db, authMap, conflicts, states, balRes, signinByAcct, mode, fileCfg);
+    const snapshot = summarize(db, authMap, conflicts, states, balRes, signinByAcct, mode, fileCfg, {
+      cliAuthByProfile, rejectionsByUidHash: latestRejections, uidHash,
+    });
     const linkedNames = Object.values(states).filter(st => st.linked).map(st => st.name);
     const unbound=visible.filter(p=>!p.boundUid && store.canBind(authMap[p.id],conflicts.get(p.id)));
-    return { db, visible, current, authMap, reg, states, balRes, signinByAcct, snapshot, linkedNames, unbound };
+    return { db, visible, current, authMap, reg, states, balRes, signinByAcct, cliAuthByProfile, snapshot, linkedNames, unbound };
   }
 
-  function diagnostics({current, authMap, states}, c, emit, localOnly=false) {
+  function diagnostics({current, authMap, states, cliAuthByProfile}, c, emit, localOnly=false) {
     emit(JSON.stringify(doctor(), null, 2));
     emit(`\n检查账号：${current.name}  (${home(current.id)})`);
     const auth = authMap[current.id];
@@ -531,6 +569,16 @@ function createApp(opts = {}) {
       emit(`凭据文件：未就绪 (${profileAuthPath(current.id)})`);
     }
     emit(describeEnsure(current, states[current.id]));
+    const cliSummary = cliAuthByProfile && cliAuthByProfile[current.id];
+    if (cliSummary && cliSummary.scannedFiles > 0) {
+      if (cliSummary.latestRejection) {
+        const firstTs = cliSummary.firstRejection ? formatLocalTime(cliSummary.firstRejection.tsMs) : '-';
+        const lastTs = formatLocalTime(cliSummary.latestRejection.tsMs);
+        emit(`CLI 日志认证：检测到 ${cliSummary.rejectedCount} 次 401（首次 ${firstTs}，最近 ${lastTs}，crossSite=${cliSummary.crossSiteDetected ? '是' : '否'}，冷却跳过 ${cliSummary.cooldownSkipCount} 次）`);
+      } else {
+        emit(`CLI 日志认证：已扫描 ${cliSummary.scannedFiles} 个近期日志，未见 401${cliSummary.crossSiteDetected ? '（检测到跨站域名差异）' : ''}`);
+      }
+    }
     const procInfo = detectRunningProcesses();
     printProcessWarnings(procInfo, c, '诊断时', emit);
     if (procInfo.ok && !procInfo.codebuddy.length && !procInfo.conflicts.length) {
@@ -768,6 +816,8 @@ function createApp(opts = {}) {
     alertStateFile,
     watchStateFile,
     balanceCacheFile,
+    rejectionsFile,
+    cliEnvironment,
     home,
     profileAuthPath,
     load, isolated, syncSnapshots,

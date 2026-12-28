@@ -9,6 +9,32 @@ function sleepSync(ms) {
   } catch {}
 }
 
+function uidHash(uid) {
+  return uid ? crypto.createHash('sha256').update('cb-uid:' + String(uid)).digest('hex').slice(0, 24) : '';
+}
+
+function tokenSignature(value) {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? 'p:' + crypto.createHash('sha256').update(trimmed).digest('hex').slice(0, 32) : '';
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value) &&
+      Object.keys(value).sort().join(',') === '$wbEncrypted,envelope' &&
+      value.$wbEncrypted === 1 && typeof value.envelope === 'string' && value.envelope.trim()) {
+    return 'e:' + crypto.createHash('sha256').update(value.envelope).digest('hex').slice(0, 32);
+  }
+  return '';
+}
+
+function credentialFingerprint(uid, lastRefresh, tokenValue) {
+  const sig = tokenSignature(tokenValue);
+  if (!uid || !sig) return '';
+  return crypto.createHash('sha256')
+    .update(String(uid) + '\0' + String(Number(lastRefresh) || 0) + '\0' + sig)
+    .digest('hex')
+    .slice(0, 32);
+}
+
 function uidHint(uid) {
   return uid ? `${String(uid).slice(0, 8)}…` : '-';
 }
@@ -56,11 +82,11 @@ function atomicWriteJson(filePath, obj) {
 }
 
 // Publish a non-empty directory. A stale owner can only remove its own unique marker.
-function withLock(file, log, action) {
+function withLock(file, log, action, timeoutMs = 3000) {
   const lock = file + '.lock';
   const owner = process.pid + '-' + crypto.randomUUID();
   const stage = lock + '.' + owner;
-  const deadline = Date.now() + 3000;
+  const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 3000);
   fs.mkdirSync(stage);
   fs.writeFileSync(path.join(stage, owner), '');
   let held = false;
@@ -69,7 +95,11 @@ function withLock(file, log, action) {
       try { fs.renameSync(stage, lock); held = true; break; }
       catch (e) {
         if (!['EEXIST','ENOTEMPTY','EPERM','EACCES','EBUSY'].includes(e.code)) throw e;
-        if (Date.now() >= deadline) throw Error('其他进程正在写入配置，请稍后重试');
+        if (Date.now() >= deadline) {
+          const busy = Error('其他进程正在写入配置，请稍后重试');
+          busy.code = 'CB_LOCK_BUSY';
+          throw busy;
+        }
         try {
           const files = fs.readdirSync(lock);
           if (!files.length) fs.rmdirSync(lock);
@@ -93,4 +123,4 @@ function withLock(file, log, action) {
   }
 }
 
-module.exports = { withLock, uidHint, formatLocalTime, formatLocalDate, atomicWriteJson };
+module.exports = { withLock, uidHint, uidHash, tokenSignature, credentialFingerprint, formatLocalTime, formatLocalDate, atomicWriteJson };

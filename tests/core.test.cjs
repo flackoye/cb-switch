@@ -489,6 +489,8 @@ test('isolated login saves while CLI is open, tolerates partial writes and abnor
 
 test('repair survives termination of the parent before the CLI returns',async t=>{
   const {app,bin,base,env,login}=fixture(t,{signinMode:'off'});
+  // SIGKILL can land between the credential commit and the first log append.
+  fs.appendFileSync(app.logFile,'');
   login('a','original');
   app.bindIdentity('a','original',undefined);
   const file=app.profileAuthPath('a');
